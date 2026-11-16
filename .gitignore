@@ -1,0 +1,7 @@
+/data
+.python-version
+main.py
+pyproject.toml
+.github 
+uv.lock
+settings.json
