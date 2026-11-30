@@ -1,0 +1,15 @@
+# Data cleaning and analysis notebooks (Python 3.12 compatible)
+numpy>=1.26,<3
+pandas>=2.2,<4
+scipy>=1.13,<2
+matplotlib>=3.8,<4
+
+# Geospatial cleaning in pipeline/03_weather_cleaning.ipynb
+geopandas>=1.0,<2
+
+# Charts used by the briefing notebooks and map prototype
+bokeh>=3.5,<4
+
+# Run the notebooks with JupyterLab or another Jupyter frontend
+jupyterlab>=4.2,<5
+ipykernel>=6.29,<8
