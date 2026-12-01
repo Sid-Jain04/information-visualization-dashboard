@@ -43,7 +43,7 @@
 </head>
 <body>
 <!-- COMPONENT HTML: copy this section into the destination document's body. -->
-<section id="co-coverage-map" data-coverage-data="co_monitor_coverage.json" aria-labelledby="ccm-title">
+<section id="co-coverage-map" aria-labelledby="ccm-title">
   <h1 class="ccm-heading" id="ccm-title">Where is carbon monoxide monitored?</h1>
   <p class="ccm-subtitle">Counties shaded green contain at least one EPA CO monitor site in the project dataset.</p>
   <div class="ccm-controls">
@@ -80,7 +80,6 @@
   const tooltip = d3.select(root).select(".ccm-tooltip");
   const frame = root.querySelector(".ccm-frame");
   const width = 975, height = 610, path = d3.geoPath();
-  const coverageURL = root.dataset.coverageData || "co_monitor_coverage.json";
   const layer = svg.append("g");
 
   // INTERACTION: pan, zoom, click a state, choose a state, or reset.
@@ -94,12 +93,23 @@
     svg.transition().duration(500).call(zoom.transform, d3.zoomIdentity);
   };
 
-  // LOAD: generated monitor lookup plus Census county/state boundaries.
+  // LOAD: derive county coverage and labels from the cleaned project data.
   Promise.all([
-    d3.json(coverageURL),
+    d3.csv("../../data/clean/epa_sites_v2.csv"),
+    d3.csv("../../data/clean/census_2010_2025_clean.csv"),
     d3.json("https://cdn.jsdelivr.net/npm/us-atlas@3.0.1/counties-albers-10m.json")
-  ]).then(([coverage, us]) => {
-    const {siteCounts, countyLabels} = coverage;
+  ]).then(([siteRows, censusRows, us]) => {
+    const sitesByCounty = new Map();
+    siteRows.forEach(row => {
+      const fips = String(row.fips || "").padStart(5, "0");
+      if (!row.site_id || !/^\\d{5}$/.test(fips)) return;
+      if (!sitesByCounty.has(fips)) sitesByCounty.set(fips, new Set());
+      sitesByCounty.get(fips).add(row.site_id);
+    });
+    const siteCounts = Object.fromEntries([...sitesByCounty].map(([fips, ids]) => [fips, ids.size]));
+    const countyLabels = Object.fromEntries(censusRows.map(row => [
+      String(row.fips || "").padStart(5, "0"), [row.county || "County", row.state || ""]
+    ]));
     const monitoredCounties = Object.keys(siteCounts).length;
     const totalSites = Object.values(siteCounts).reduce((sum, count) => sum + count, 0);
     root.querySelector(".ccm-summary").textContent =

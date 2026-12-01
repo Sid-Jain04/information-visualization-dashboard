@@ -7,12 +7,8 @@
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <header class="site-header">
-      <nav class="site-nav" aria-label="Main navigation">
-        <a href="index.html" aria-current="page">Story</a>
-        <a href="dashboard.html">Dashboard</a>
-      </nav>
-    </header>
+    <div id="site-header"></div>
+    <script src="header.js" defer></script>
 
     <main class="story">
       <section class="story-intro">
@@ -31,8 +27,13 @@
           depends on when and where it was measured, and what is happening
           nearby.
         </p>
-        <p>(button for reading more about the emissions)</p>
-        <p>(some graph with our data?)</p>
+        <p><a class="story-button" href="about.html">About our data</a></p>
+        <iframe
+          class="story-visualization story-visualization-line"
+          src="story_visualizations/nyc_co_line.html"
+          title="Monthly carbon monoxide concentrations in New York City"
+        >
+        </iframe>
       </section>
 
       <section>
@@ -95,10 +96,12 @@
           and limitations, helping readers judge what each number can and cannot
           tell them.
         </p>
-        <p>
-          (graph example showing where monitors are not present - use d3 for
-          these maps)
-        </p>
+        <iframe
+          class="story-visualization story-visualization-map"
+          src="story_visualizations/us_zoom_map.html"
+          title="U.S. counties with carbon monoxide monitor sites"
+        >
+        </iframe>
       </section>
 
       <section>

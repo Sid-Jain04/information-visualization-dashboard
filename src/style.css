@@ -25,6 +25,12 @@ body {
   color: inherit;
 }
 
+.site-nav a[aria-current="page"] {
+  font-weight: bold;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.2em;
+}
+
 .story,
 .dashboard {
   max-width: 64rem;
@@ -45,4 +51,33 @@ body {
   width: 100%;
   min-height: 70vh;
   border: 0;
+}
+
+.story-visualization {
+  display: block;
+  width: 100%;
+  border: 0;
+  margin: 1.5rem 0;
+}
+
+.story-visualization-line {
+  height: 500px;
+}
+
+.story-visualization-map {
+  height: 900px;
+}
+
+.story-button {
+  display: inline-block;
+  padding: 0.55rem 0.9rem;
+  border-radius: 0.3rem;
+  background: #2b6cb0;
+  color: #fff;
+  text-decoration: none;
+}
+
+.story-button:hover,
+.story-button:focus-visible {
+  background: #1f5287;
 }

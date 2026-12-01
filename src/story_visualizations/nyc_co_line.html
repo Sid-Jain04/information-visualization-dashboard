@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>New York City CO concentration</title>
+<script src="https://d3js.org/d3.v7.min.js"></script>
+<style>
+  body { margin: 0; color: #202b35; font-family: Arial, sans-serif; line-height: 1.6; }
+  h1 { font-size: 1.5rem; }
+  svg { font-family: inherit; }
+</style>
+<h1>New York City CO concentration by month</h1>
+<svg width="900" height="450"></svg>
+<script>
+const svg = d3.select("svg"), margin = {top: 20, right: 20, bottom: 45, left: 60};
+const width = 900 - margin.left - margin.right, height = 450 - margin.top - margin.bottom;
+// Read the cleaned daily observations directly and calculate the trailing
+// 36 monthly averages for the five NYC borough counties in the browser.
+const nycCounties = new Set(["36005", "36047", "36061", "36081", "36085"]);
+d3.csv("../../data/clean/epa_site_day_v2.csv", d => ({
+  fips: String(d.fips).padStart(5, "0"), date: d.date,
+  co: d.co_mean.trim() === "" ? NaN : Number(d.co_mean)
+})).then(rows => {
+  const byMonth = new Map();
+  rows.forEach(d => {
+    if (!nycCounties.has(d.fips) || !Number.isFinite(d.co) || !d.date) return;
+    const month = d.date.slice(0, 7);
+    const acc = byMonth.get(month) || {sum: 0, count: 0};
+    acc.sum += d.co;
+    acc.count += 1;
+    byMonth.set(month, acc);
+  });
+  const months = [...byMonth.keys()].sort();
+  const firstMonth = months.length ? new Date(`${months[months.length - 1]}-01T00:00:00`) : null;
+  if (firstMonth) firstMonth.setMonth(firstMonth.getMonth() - 35);
+  const data = months.map(month => ({
+    date: new Date(`${month}-01T00:00:00`), co: byMonth.get(month).sum / byMonth.get(month).count
+  })).filter(d => d.date >= firstMonth);
+  if (!data.length) {
+    d3.select("svg").append("text").attr("x", 450).attr("y", 225)
+      .attr("text-anchor", "middle").text("No NYC CO observations found in the source data.");
+    return;
+  }
+  const x = d3.scaleTime().domain(d3.extent(data, d => d.date)).range([0, width]);
+  const y = d3.scaleLinear().domain([0, d3.max(data, d => d.co)]).nice().range([height, 0]);
+  const chart = svg.append("g").attr("transform", `translate(${margin.left},${margin.top})`);
+  chart.append("g").attr("transform", `translate(0,${height})`).call(d3.axisBottom(x).ticks(d3.timeMonth.every(3)).tickFormat(d3.timeFormat("%b %Y")));
+  chart.append("g").call(d3.axisLeft(y));
+  chart.append("text").attr("x", width / 2).attr("y", height + 40).attr("text-anchor", "middle").text("Date");
+  chart.append("text").attr("transform", "rotate(-90)").attr("x", -height / 2).attr("y", -45).attr("text-anchor", "middle").text("Mean CO (ppm)");
+  chart.append("path").datum(data).attr("fill", "none").attr("stroke", "steelblue").attr("stroke-width", 1.5)
+    .attr("d", d3.line().x(d => x(d.date)).y(d => y(d.co)));
+});
+</script>
