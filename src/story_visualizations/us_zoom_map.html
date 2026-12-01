@@ -102,7 +102,7 @@
     const sitesByCounty = new Map();
     siteRows.forEach(row => {
       const fips = String(row.fips || "").padStart(5, "0");
-      if (!row.site_id || !/^\\d{5}$/.test(fips)) return;
+      if (!row.site_id || !/^\d{5}$/.test(fips)) return;
       if (!sitesByCounty.has(fips)) sitesByCounty.set(fips, new Set());
       sitesByCounty.get(fips).add(row.site_id);
     });

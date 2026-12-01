@@ -6,12 +6,15 @@
   body { margin: 0; color: #202b35; font-family: Arial, sans-serif; line-height: 1.6; }
   h1 { font-size: 1.5rem; }
   svg { font-family: inherit; }
+  .chart-status { margin: 0 1rem; }
 </style>
 <h1>New York City CO concentration by month</h1>
 <svg width="900" height="450"></svg>
+<p class="chart-status" role="status" aria-live="polite"></p>
 <script>
 const svg = d3.select("svg"), margin = {top: 20, right: 20, bottom: 45, left: 60};
 const width = 900 - margin.left - margin.right, height = 450 - margin.top - margin.bottom;
+const chartStatus = d3.select(".chart-status");
 // Read the cleaned daily observations directly and calculate the trailing
 // 36 monthly averages for the five NYC borough counties in the browser.
 const nycCounties = new Set(["36005", "36047", "36061", "36081", "36085"]);
@@ -35,8 +38,7 @@ d3.csv("../../data/clean/epa_site_day_v2.csv", d => ({
     date: new Date(`${month}-01T00:00:00`), co: byMonth.get(month).sum / byMonth.get(month).count
   })).filter(d => d.date >= firstMonth);
   if (!data.length) {
-    d3.select("svg").append("text").attr("x", 450).attr("y", 225)
-      .attr("text-anchor", "middle").text("No NYC CO observations found in the source data.");
+    chartStatus.text("No NYC CO observations found in the source data.");
     return;
   }
   const x = d3.scaleTime().domain(d3.extent(data, d => d.date)).range([0, width]);
@@ -48,5 +50,8 @@ d3.csv("../../data/clean/epa_site_day_v2.csv", d => ({
   chart.append("text").attr("transform", "rotate(-90)").attr("x", -height / 2).attr("y", -45).attr("text-anchor", "middle").text("Mean CO (ppm)");
   chart.append("path").datum(data).attr("fill", "none").attr("stroke", "steelblue").attr("stroke-width", 1.5)
     .attr("d", d3.line().x(d => x(d.date)).y(d => y(d.co)));
+}).catch(error => {
+  console.error("Could not load NYC CO observations", error);
+  chartStatus.text("Could not load ../../data/clean/epa_site_day_v2.csv. Serve the project from its root and confirm the data file is present.");
 });
 </script>
