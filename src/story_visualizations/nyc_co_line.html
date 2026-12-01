@@ -15,19 +15,23 @@
 const svg = d3.select("svg"), margin = {top: 20, right: 20, bottom: 45, left: 60};
 const width = 900 - margin.left - margin.right, height = 450 - margin.top - margin.bottom;
 const chartStatus = d3.select(".chart-status");
-// Read the cleaned daily observations directly and calculate the trailing
-// 36 monthly averages for the five NYC borough counties in the browser.
-const nycCounties = new Set(["36005", "36047", "36061", "36081", "36085"]);
-d3.csv("../../data/clean/epa_site_day_v2.csv", d => ({
-  fips: String(d.fips).padStart(5, "0"), date: d.date,
-  co: d.co_mean.trim() === "" ? NaN : Number(d.co_mean)
-})).then(rows => {
+// Read the annual EPA exports directly and calculate trailing monthly means
+// for the five New York City borough counties in the browser.
+const nycCounties = new Set(["Bronx", "Kings", "New York", "Queens", "Richmond"]);
+const sourceFiles = d3.range(2015, 2027).map(year => `../../data/clean/Daily_CO2_${year}.csv`);
+Promise.all(sourceFiles.map(file => d3.csv(file))).then(files => {
+  const rows = files.flat();
   const byMonth = new Map();
   rows.forEach(d => {
-    if (!nycCounties.has(d.fips) || !Number.isFinite(d.co) || !d.date) return;
-    const month = d.date.slice(0, 7);
+    const state = (d["State Name"] || "").trim();
+    const county = (d["County Name"] || "").trim();
+    const rawCo = (d["Arithmetic Mean"] || "").trim();
+    const co = rawCo === "" ? NaN : Number(rawCo);
+    const date = d["Date Local"];
+    if (state !== "New York" || !nycCounties.has(county) || !Number.isFinite(co) || !date) return;
+    const month = date.slice(0, 7);
     const acc = byMonth.get(month) || {sum: 0, count: 0};
-    acc.sum += d.co;
+    acc.sum += co;
     acc.count += 1;
     byMonth.set(month, acc);
   });
@@ -52,6 +56,6 @@ d3.csv("../../data/clean/epa_site_day_v2.csv", d => ({
     .attr("d", d3.line().x(d => x(d.date)).y(d => y(d.co)));
 }).catch(error => {
   console.error("Could not load NYC CO observations", error);
-  chartStatus.text("Could not load ../../data/clean/epa_site_day_v2.csv. Serve the project from its root and confirm the data file is present.");
+  chartStatus.text("Could not load the annual EPA CO files in ../../data/clean. Serve the project from its root and confirm Daily_CO2_2015.csv through Daily_CO2_2026.csv are present.");
 });
 </script>

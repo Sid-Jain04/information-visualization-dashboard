@@ -45,7 +45,7 @@
 <!-- COMPONENT HTML: copy this section into the destination document's body. -->
 <section id="co-coverage-map" aria-labelledby="ccm-title">
   <h1 class="ccm-heading" id="ccm-title">Where is carbon monoxide monitored?</h1>
-  <p class="ccm-subtitle">Counties shaded green contain at least one EPA CO monitor site in the project dataset.</p>
+  <p class="ccm-subtitle">Counties shaded green contain at least one EPA CO monitor location in the project dataset.</p>
   <div class="ccm-controls">
     <label>Jump to a state: <select class="ccm-state-pick"><option value="">Choose a state</option></select></label>
     <button class="ccm-reset" type="button">Reset to U.S.</button>
@@ -57,10 +57,10 @@
     <div class="ccm-tooltip" role="status"></div>
   </div>
   <div class="ccm-legend" aria-label="Map legend">
-    <span class="ccm-key"><i class="ccm-swatch" style="background:#248a67"></i>County has one or more monitor sites</span>
-    <span class="ccm-key"><i class="ccm-swatch" style="background:#e5e9ed"></i>No monitor site in dataset</span>
+    <span class="ccm-key"><i class="ccm-swatch" style="background:#248a67"></i>County has one or more monitor locations</span>
+    <span class="ccm-key"><i class="ccm-swatch" style="background:#e5e9ed"></i>No monitor location in dataset</span>
   </div>
-  <p class="ccm-note">County coverage indicates monitor presence, not continuous monitoring or pollution level. Hover over a county for its name and site count.</p>
+  <p class="ccm-note">County coverage indicates monitor presence, not continuous monitoring or pollution level. Hover over a county for its name and monitor-location count.</p>
 </section>
 <!-- MAP SCRIPT: requires D3 v7 and topojson-client v3. -->
 <script>
@@ -73,7 +73,7 @@
     return;
   }
 
-  // DATA: county FIPS -> EPA site count and county/state display names.
+  // DATA: county FIPS -> EPA location count and county/state display names.
   // ELEMENTS: scope all DOM queries and D3 selections to this component.
   const svg = d3.select(root).select(".ccm-map");
   const status = d3.select(root).select(".ccm-status");
@@ -93,27 +93,47 @@
     svg.transition().duration(500).call(zoom.transform, d3.zoomIdentity);
   };
 
-  // LOAD: derive county coverage and labels from the cleaned project data.
+  // The annual exports have names and coordinates but no FIPS or AQS IDs.
+  // Match county/state to Census and count unique coordinates by FIPS.
+  const countyKey = value => String(value || "").trim().toLowerCase()
+    .replace(/\s+(county|parish|borough|census area|municipality|city|municipio)$/, "");
+  async function loadCoverage(censusRows) {
+    const countyFips = new Map();
+    const countyLabels = {};
+    censusRows.forEach(row => {
+      const fips = String(row.fips || "").padStart(5, "0");
+      countyFips.set(`${String(row.state || "").trim().toLowerCase()}|${countyKey(row.county)}`, fips);
+      countyLabels[fips] = [row.county || "County", row.state || ""];
+    });
+    const locationsByCounty = new Map();
+    for (const year of d3.range(2015, 2027)) {
+      const rows = await d3.csv(`../../data/clean/Daily_CO2_${year}.csv`);
+      rows.forEach(row => {
+        const state = String(row["State Name"] || "").trim();
+        const county = String(row["County Name"] || "").trim();
+        const fips = countyFips.get(`${state.toLowerCase()}|${countyKey(county)}`);
+        const lat = Number(row.Latitude), lon = Number(row.Longitude);
+        if (!fips || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
+        if (!locationsByCounty.has(fips)) locationsByCounty.set(fips, new Set());
+        locationsByCounty.get(fips).add(`${lat.toFixed(6)},${lon.toFixed(6)}`);
+      });
+    }
+    return {
+      siteCounts: Object.fromEntries([...locationsByCounty].map(([fips, locations]) => [fips, locations.size])),
+      countyLabels
+    };
+  }
+
+  // LOAD: Census boundaries plus monitor coverage derived from the annual EPA files.
   Promise.all([
-    d3.csv("../../data/clean/epa_sites_v2.csv"),
     d3.csv("../../data/clean/census_2010_2025_clean.csv"),
     d3.json("https://cdn.jsdelivr.net/npm/us-atlas@3.0.1/counties-albers-10m.json")
-  ]).then(([siteRows, censusRows, us]) => {
-    const sitesByCounty = new Map();
-    siteRows.forEach(row => {
-      const fips = String(row.fips || "").padStart(5, "0");
-      if (!row.site_id || !/^\d{5}$/.test(fips)) return;
-      if (!sitesByCounty.has(fips)) sitesByCounty.set(fips, new Set());
-      sitesByCounty.get(fips).add(row.site_id);
-    });
-    const siteCounts = Object.fromEntries([...sitesByCounty].map(([fips, ids]) => [fips, ids.size]));
-    const countyLabels = Object.fromEntries(censusRows.map(row => [
-      String(row.fips || "").padStart(5, "0"), [row.county || "County", row.state || ""]
-    ]));
+  ]).then(async ([censusRows, us]) => {
+    const {siteCounts, countyLabels} = await loadCoverage(censusRows);
     const monitoredCounties = Object.keys(siteCounts).length;
-    const totalSites = Object.values(siteCounts).reduce((sum, count) => sum + count, 0);
+    const totalLocations = Object.values(siteCounts).reduce((sum, count) => sum + count, 0);
     root.querySelector(".ccm-summary").textContent =
-      `${monitoredCounties.toLocaleString()} monitored counties · ${totalSites.toLocaleString()} sites`;
+      `${monitoredCounties.toLocaleString()} monitored counties · ${totalLocations.toLocaleString()} locations`;
     const states = topojson.feature(us, us.objects.states).features;
     const counties = topojson.feature(us, us.objects.counties).features;
     const stateById = new Map(states.map(feature => [String(feature.id).padStart(2, "0"), feature]));
@@ -131,7 +151,7 @@
         const fips = fipsOf(feature), [county, state] = countyLabels[fips] || ["County", `FIPS ${fips.slice(0,2)}`];
         const count = siteCounts[fips] || 0;
         tooltip.style("opacity", 1)
-          .text(`${county}, ${state} · ${count ? `${count} CO monitor site${count === 1 ? "" : "s"}` : "No CO monitor site in dataset"}`);
+        .text(`${county}, ${state} · ${count ? `${count} CO monitor location${count === 1 ? "" : "s"}` : "No CO monitor location in dataset"}`);
         const box = frame.getBoundingClientRect();
         tooltip.style("left", `${event.clientX - box.left + 10}px`).style("top", `${event.clientY - box.top + 10}px`);
       })
@@ -163,7 +183,7 @@
     }
   }).catch(error => {
     console.error("Could not load CO coverage or U.S. county boundaries", error);
-    status.text("Map or coverage data could not be loaded.");
+    status.text("Could not load the annual EPA CO files, Census counties, or U.S. map boundaries.");
   });
 
   d3.select(root).select(".ccm-reset").on("click", resetView);
