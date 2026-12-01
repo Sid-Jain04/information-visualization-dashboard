@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>U.S. CO Monitor Coverage</title>
+<!-- Standalone-page dependency tags. Omit either tag when its library is already loaded. -->
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/topojson-client@3.0.1/dist/topojson-client.min.js"></script>
+<style>
+/* COMPONENT CSS: scoped under #co-coverage-map so this map can be embedded elsewhere. */
+#co-coverage-map { --ccm-ink:#1f2933; --ccm-muted:#5f6b76; --ccm-border:#d9e0e6;
+  color:var(--ccm-ink); font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  max-width:1040px; margin:0 auto; }
+#co-coverage-map * { box-sizing:border-box; }
+#co-coverage-map .ccm-heading { font-size:1.5rem; margin:0 0 4px; }
+#co-coverage-map .ccm-subtitle { color:var(--ccm-muted); margin:0 0 14px; }
+#co-coverage-map .ccm-controls { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-bottom:12px; }
+#co-coverage-map label { color:var(--ccm-muted); font-size:.9rem; }
+#co-coverage-map select, #co-coverage-map button { font:inherit; padding:6px 10px;
+  border:1px solid #c3ccd5; border-radius:6px; background:#fff; color:var(--ccm-ink); }
+#co-coverage-map button { cursor:pointer; background:#2b6cb0; border-color:#2b6cb0; color:#fff; }
+#co-coverage-map .ccm-status { color:var(--ccm-muted); font-size:.9rem; }
+#co-coverage-map .ccm-summary { margin-left:auto; font-size:.9rem; font-weight:600; }
+#co-coverage-map .ccm-frame { position:relative; overflow:hidden; background:#fff;
+  border:1px solid var(--ccm-border); border-radius:8px; }
+#co-coverage-map .ccm-map { display:block; width:100%; height:auto; }
+#co-coverage-map .ccm-state { fill:transparent; stroke:#fff; stroke-width:1; vector-effect:non-scaling-stroke; pointer-events:none; }
+#co-coverage-map .ccm-state:hover, #co-coverage-map .ccm-state.ccm-active { stroke:#2b6cb0; stroke-width:2; }
+#co-coverage-map .ccm-county { stroke:#fff; stroke-width:.35px; vector-effect:non-scaling-stroke; cursor:help; }
+#co-coverage-map .ccm-county.ccm-monitored { fill:#248a67; }
+#co-coverage-map .ccm-county.ccm-unmonitored { fill:#e5e9ed; }
+#co-coverage-map .ccm-borders { fill:none; stroke:#fff; stroke-width:.7px; vector-effect:non-scaling-stroke; pointer-events:none; }
+#co-coverage-map .ccm-tooltip { position:absolute; z-index:2; pointer-events:none; opacity:0;
+  padding:5px 8px; border-radius:4px; background:rgba(31,41,51,.94); color:#fff;
+  font-size:.82rem; white-space:nowrap; }
+#co-coverage-map .ccm-legend { display:flex; flex-wrap:wrap; gap:16px; margin-top:10px; color:var(--ccm-muted); font-size:.88rem; }
+#co-coverage-map .ccm-key { display:inline-flex; align-items:center; gap:6px; }
+#co-coverage-map .ccm-swatch { width:14px; height:14px; border:1px solid #cbd2d9; border-radius:2px; }
+#co-coverage-map .ccm-note { margin:8px 0 0; color:var(--ccm-muted); font-size:.82rem; }
+@media(max-width:600px) { #co-coverage-map .ccm-summary { margin-left:0; width:100%; } }
+</style>
+</head>
+<body>
+<!-- COMPONENT HTML: copy this section into the destination document's body. -->
+<section id="co-coverage-map" data-coverage-data="co_monitor_coverage.json" aria-labelledby="ccm-title">
+  <h1 class="ccm-heading" id="ccm-title">Where is carbon monoxide monitored?</h1>
+  <p class="ccm-subtitle">Counties shaded green contain at least one EPA CO monitor site in the project dataset.</p>
+  <div class="ccm-controls">
+    <label>Jump to a state: <select class="ccm-state-pick"><option value="">Choose a state</option></select></label>
+    <button class="ccm-reset" type="button">Reset to U.S.</button>
+    <span class="ccm-status" aria-live="polite">Showing: United States</span>
+    <span class="ccm-summary"></span>
+  </div>
+  <div class="ccm-frame">
+    <svg class="ccm-map" viewBox="0 0 975 610" role="img" aria-label="U.S. counties shaded by EPA carbon monoxide monitor coverage"></svg>
+    <div class="ccm-tooltip" role="status"></div>
+  </div>
+  <div class="ccm-legend" aria-label="Map legend">
+    <span class="ccm-key"><i class="ccm-swatch" style="background:#248a67"></i>County has one or more monitor sites</span>
+    <span class="ccm-key"><i class="ccm-swatch" style="background:#e5e9ed"></i>No monitor site in dataset</span>
+  </div>
+  <p class="ccm-note">County coverage indicates monitor presence, not continuous monitoring or pollution level. Hover over a county for its name and site count.</p>
+</section>
+<!-- MAP SCRIPT: requires D3 v7 and topojson-client v3. -->
+<script>
+(() => {
+  const root = document.getElementById("co-coverage-map");
+  if (!root || root.dataset.initialized) return;
+  root.dataset.initialized = "true";
+  if (!window.d3 || !window.topojson) {
+    root.querySelector(".ccm-status").textContent = "Map libraries missing: load D3 v7 and topojson-client v3.";
+    return;
+  }
+
+  // DATA: county FIPS -> EPA site count and county/state display names.
+  // ELEMENTS: scope all DOM queries and D3 selections to this component.
+  const svg = d3.select(root).select(".ccm-map");
+  const status = d3.select(root).select(".ccm-status");
+  const tooltip = d3.select(root).select(".ccm-tooltip");
+  const frame = root.querySelector(".ccm-frame");
+  const width = 975, height = 610, path = d3.geoPath();
+  const coverageURL = root.dataset.coverageData || "co_monitor_coverage.json";
+  const layer = svg.append("g");
+
+  // INTERACTION: pan, zoom, click a state, choose a state, or reset.
+  const zoom = d3.zoom().scaleExtent([1, 12]).on("zoom", event => layer.attr("transform", event.transform));
+  svg.call(zoom).on("dblclick.zoom", null);
+  const statePick = d3.select(root).select(".ccm-state-pick");
+  const resetView = () => {
+    layer.selectAll(".ccm-state").classed("ccm-active", false);
+    status.text("Showing: United States");
+    statePick.property("value", "");
+    svg.transition().duration(500).call(zoom.transform, d3.zoomIdentity);
+  };
+
+  // LOAD: generated monitor lookup plus Census county/state boundaries.
+  Promise.all([
+    d3.json(coverageURL),
+    d3.json("https://cdn.jsdelivr.net/npm/us-atlas@3.0.1/counties-albers-10m.json")
+  ]).then(([coverage, us]) => {
+    const {siteCounts, countyLabels} = coverage;
+    const monitoredCounties = Object.keys(siteCounts).length;
+    const totalSites = Object.values(siteCounts).reduce((sum, count) => sum + count, 0);
+    root.querySelector(".ccm-summary").textContent =
+      `${monitoredCounties.toLocaleString()} monitored counties · ${totalSites.toLocaleString()} sites`;
+    const states = topojson.feature(us, us.objects.states).features;
+    const counties = topojson.feature(us, us.objects.counties).features;
+    const stateById = new Map(states.map(feature => [String(feature.id).padStart(2, "0"), feature]));
+    const fipsOf = feature => String(feature.id).padStart(5, "0");
+
+    layer.append("g").selectAll("path").data(counties).join("path")
+      .attr("class", feature => `ccm-county ${siteCounts[fipsOf(feature)] ? "ccm-monitored" : "ccm-unmonitored"}`)
+      .attr("d", path)
+      .on("click", (event, feature) => {
+        event.stopPropagation();
+        const state = stateById.get(fipsOf(feature).slice(0, 2));
+        if (state) zoomToState(state);
+      })
+      .on("mousemove", (event, feature) => {
+        const fips = fipsOf(feature), [county, state] = countyLabels[fips] || ["County", `FIPS ${fips.slice(0,2)}`];
+        const count = siteCounts[fips] || 0;
+        tooltip.style("opacity", 1)
+          .text(`${county}, ${state} · ${count ? `${count} CO monitor site${count === 1 ? "" : "s"}` : "No CO monitor site in dataset"}`);
+        const box = frame.getBoundingClientRect();
+        tooltip.style("left", `${event.clientX - box.left + 10}px`).style("top", `${event.clientY - box.top + 10}px`);
+      })
+      .on("mouseleave", () => tooltip.style("opacity", 0));
+
+    const statePaths = layer.append("g").selectAll("path").data(states).join("path")
+      .attr("class", "ccm-state").attr("d", path);
+    layer.append("path").attr("class", "ccm-borders")
+      .attr("d", path(topojson.mesh(us, us.objects.states, (a, b) => a !== b)));
+
+    statePick.selectAll("option.ccm-option")
+      .data(states.slice().sort((a, b) => d3.ascending(a.properties.name, b.properties.name)))
+      .join("option").attr("class", "ccm-option")
+      .attr("value", feature => String(feature.id).padStart(2, "0"))
+      .text(feature => feature.properties.name);
+    statePick.on("change", function() {
+      const feature = stateById.get(this.value);
+      if (feature) zoomToState(feature); else resetView();
+    });
+
+    function zoomToState(feature) {
+      const [[x0, y0], [x1, y1]] = path.bounds(feature);
+      const scale = Math.min(12, .9 / Math.max((x1 - x0) / width, (y1 - y0) / height));
+      statePaths.classed("ccm-active", item => item === feature);
+      status.text(`Showing: ${feature.properties.name}`);
+      statePick.property("value", String(feature.id).padStart(2, "0"));
+      svg.transition().duration(500).call(zoom.transform,
+        d3.zoomIdentity.translate(width / 2, height / 2).scale(scale).translate(-(x0 + x1) / 2, -(y0 + y1) / 2));
+    }
+  }).catch(error => {
+    console.error("Could not load CO coverage or U.S. county boundaries", error);
+    status.text("Map or coverage data could not be loaded.");
+  });
+
+  d3.select(root).select(".ccm-reset").on("click", resetView);
+  svg.on("click", resetView);
+})();
+</script>
+<!-- END MAP COMPONENT -->
+</body>
+</html>
