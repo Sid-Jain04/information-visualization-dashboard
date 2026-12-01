@@ -10,3 +10,4 @@ settings.json
 .venv
 .vscode
 __pycache__/
+*.json
