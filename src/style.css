@@ -61,7 +61,7 @@ body {
 }
 
 .story-visualization-line {
-  height: 500px;
+  height: 600px;
 }
 
 .story-visualization-map {
@@ -80,4 +80,20 @@ body {
 .story-button:hover,
 .story-button:focus-visible {
   background: #1f5287;
+}
+
+.story-figure {
+  margin: 1.5rem 0 2rem;
+}
+
+.story-figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.story-figure figcaption {
+  margin-top: 0.6rem;
+  color: #4b5965;
+  font-size: 0.92rem;
 }
