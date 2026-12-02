@@ -1,5 +1,4 @@
-# Data: commit data/clean/ (used by the site, dashboard build, and notebooks)
-# and the small v1 archive files. Raw downloads and duplicates stay local.
+
 /data/raw/
 /data/archive_v1/epa_daily_v1/
 /data/*.zip
