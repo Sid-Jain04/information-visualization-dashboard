@@ -32,6 +32,8 @@ from bokeh.transform import transform
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "data" / "clean"
 SITE_YEAR_FILE = ROOT / "data" / "clean" / "epa_site_year_v2.csv"
+CENSUS_FILE = ROOT / "data" / "clean" / "census_2010_2025_clean.csv"
+WEATHER_FILE = ROOT / "data" / "clean" / "weather_county_month_clean.csv"
 COUNTY_SHAPES_FILE = ROOT / "dashboard" / "us_counties.geojson"
 OUTPUT_FILE = ROOT / "src" / "bokeh_dashboard.html"
 DEFAULT_YEAR = 2025
@@ -127,14 +129,16 @@ def available_data_years():
     return sorted(years)
 
 
-def load_counties(data_years):
+def load_counties(data_years, population_by_geoid):
     metrics_by_year = {}
+    monthly_co = []
     for year in data_years:
         data_file = DATA_DIR / f"Daily_CO2_{year}.csv"
         readings = pd.read_csv(
             data_file,
-            usecols=["Arithmetic Mean", "State Name", "County Name"],
+            usecols=["Date Local", "Arithmetic Mean", "State Name", "County Name"],
         ).dropna(subset=["Arithmetic Mean", "State Name", "County Name"])
+        monthly_readings = readings.copy()
         readings = readings.groupby(
             ["State Name", "County Name"], as_index=False
         ).agg(
@@ -149,9 +153,20 @@ def load_counties(data_years):
             ): (row["MeanCO"], row["MaxCO"], row["DailyRecords"])
             for row in readings.to_dict("records")
         }
+        monthly_readings["Date Local"] = pd.to_datetime(
+            monthly_readings["Date Local"], errors="coerce"
+        )
+        monthly_readings = monthly_readings.dropna(subset=["Date Local"])
+        monthly_readings["Month"] = monthly_readings["Date Local"].dt.month
+        monthly = monthly_readings.groupby(
+            ["State Name", "County Name", "Month"], as_index=False
+        )["Arithmetic Mean"].mean()
+        monthly["Year"] = year
+        monthly_co.extend(monthly.to_dict("records"))
 
     geojson = json.loads(COUNTY_SHAPES_FILE.read_text(encoding="utf-8"))
     counties = []
+    geoid_by_key = {}
     for feature in geojson["features"]:
         properties = feature["properties"]
         if properties["state"] in EXCLUDED_AREAS:
@@ -162,11 +177,12 @@ def load_counties(data_years):
 
         all_x = [x for xs, _ in polygon_coordinates for x in xs]
         all_y = [y for _, ys in polygon_coordinates for y in ys]
-        geoid = properties["geoid"]
+        geoid = str(properties["geoid"]).zfill(5)
         key = (
             normalize_name(properties["state"]),
             normalize_name(properties["county"]),
         )
+        geoid_by_key[key] = geoid
         matched = metrics_by_year[DEFAULT_YEAR].get(key)
         mean_co = float(matched[0]) if matched is not None else np.nan
         max_co = float(matched[1]) if matched is not None else np.nan
@@ -191,6 +207,16 @@ def load_counties(data_years):
                 "min_y": min(all_y),
                 "max_y": max(all_y),
             }
+            population = population_by_geoid.get(geoid, {})
+            for population_year, value in population.items():
+                county[f"Population_{population_year}"] = value
+                county[f"PopulationText_{population_year}"] = (
+                    f"{value:,.0f}" if np.isfinite(value) else "No estimate available"
+                )
+            county["Population"] = county.get(f"Population_{DEFAULT_YEAR}", np.nan)
+            county["PopulationText"] = county.get(
+                f"PopulationText_{DEFAULT_YEAR}", "No estimate available"
+            )
             for year in data_years:
                 year_metrics = metrics_by_year[year].get(key)
                 year_mean = float(year_metrics[0]) if year_metrics is not None else np.nan
@@ -210,7 +236,45 @@ def load_counties(data_years):
                 )
             counties.append(county)
 
-    return pd.DataFrame(counties)
+    monthly_co_data = pd.DataFrame(monthly_co)
+    monthly_co_data["GEOID"] = monthly_co_data.apply(
+        lambda row: geoid_by_key.get(
+            (normalize_name(row["State Name"]), normalize_name(row["County Name"]))
+        ),
+        axis=1,
+    )
+    monthly_co_data = monthly_co_data.dropna(subset=["GEOID"])
+    monthly_co_data = monthly_co_data.rename(
+        columns={"Month": "month", "Year": "year", "Arithmetic Mean": "CO"}
+    )
+    return pd.DataFrame(counties), monthly_co_data
+
+
+def load_population_data():
+    census = pd.read_csv(CENSUS_FILE, dtype={"fips": str})
+    population_years = [
+        column for column in census.columns if re.fullmatch(r"\d{4}", str(column))
+    ]
+    census["GEOID"] = census["fips"].str.zfill(5)
+    population_by_geoid = {}
+    for row in census[["GEOID", *population_years]].to_dict("records"):
+        population_by_geoid[row["GEOID"]] = {
+            year: pd.to_numeric(row[year], errors="coerce")
+            for year in population_years
+        }
+    return population_years, population_by_geoid
+
+
+def load_monthly_weather(counties, data_years):
+    weather = pd.read_csv(WEATHER_FILE, dtype={"fips": str})
+    weather["GEOID"] = weather["fips"].str.zfill(5)
+    weather["year"] = pd.to_numeric(weather["year"], errors="coerce")
+    weather["month"] = pd.to_numeric(weather["month"], errors="coerce")
+    weather = weather[
+        weather["GEOID"].isin(counties["GEOID"].unique())
+        & weather["year"].between(min(data_years), max(data_years))
+    ]
+    return weather[["GEOID", "year", "month", "avg_temp", "precip"]]
 
 
 def load_site_year_data():
@@ -309,7 +373,9 @@ def build_dashboard():
     if data_years != list(range(data_years[0], data_years[-1] + 1)):
         raise ValueError("Annual county datasets must be available for consecutive years.")
 
-    counties = load_counties(data_years)
+    population_years, population_by_geoid = load_population_data()
+    counties, monthly_co = load_counties(data_years, population_by_geoid)
+    monthly_weather = load_monthly_weather(counties, data_years)
     site_years = load_site_year_data()
     available_states = set(counties["State"])
     state_trends = build_state_trends(site_years, available_states)
@@ -334,6 +400,22 @@ def build_dashboard():
 
     all_source = ColumnDataSource(counties)
     source = ColumnDataSource(counties.copy())
+    monthly_co_source = ColumnDataSource(monthly_co)
+    monthly_weather_source = ColumnDataSource(monthly_weather)
+    population_chart_source = ColumnDataSource(
+        data={"year": [], "population": [], "population_text": []}
+    )
+    monthly_chart_source = ColumnDataSource(
+        data={
+            "month": [],
+            "co": [],
+            "co_text": [],
+            "avg_temp": [],
+            "temperature_text": [],
+            "precip": [],
+            "precip_text": [],
+        }
+    )
     county_summary = counties.drop_duplicates("GEOID")[
         ["GEOID", "County", "State", "Label", "MeanCO", "MeanText"]
     ]
@@ -393,7 +475,7 @@ def build_dashboard():
         stylesheets=[WIDGET_CSS],
     )
     county_card = Div(
-        text="<h2>County details</h2><p>Hover over a county or search for one.</p>",
+        text="<h2>County details</h2><p>Select or search for a county to see its population, CO, and weather.</p>",
         width=260,
         sizing_mode="stretch_height",
         styles=TEXT_STYLE,
@@ -460,6 +542,7 @@ def build_dashboard():
                 ("Annual mean", "@MeanText"),
                 ("Annual maximum", "@MaxText"),
                 ("Daily records", "@DailyRecords{0,0}"),
+                ("Population estimate", "@PopulationText"),
             ],
         )
     )
@@ -562,6 +645,155 @@ def build_dashboard():
         )
     )
 
+    population_plot = figure(
+        title="County population (select a county)",
+        x_range=Range1d(
+            min(int(year) for year in population_years),
+            max(int(year) for year in population_years),
+        ),
+        height=250,
+        sizing_mode="stretch_width",
+        tools="pan,wheel_zoom,reset,save",
+        active_scroll="wheel_zoom",
+        toolbar_location="below",
+    )
+    population_plot.line(
+        x="year",
+        y="population",
+        source=population_chart_source,
+        line_width=2,
+        color="#59a14f",
+    )
+    population_points = population_plot.scatter(
+        x="year",
+        y="population",
+        source=population_chart_source,
+        size=7,
+        color="#59a14f",
+    )
+    population_plot.xaxis.axis_label = "Year"
+    population_plot.yaxis.axis_label = "Population"
+    style_plot(population_plot)
+    population_plot.add_tools(
+        HoverTool(
+            renderers=[population_points],
+            tooltips=[("Year", "@year"), ("Population", "@population_text")],
+        )
+    )
+
+    month_range = Range1d(0.5, 12.5)
+    month_labels = {
+        1: "Jan",
+        2: "Feb",
+        3: "Mar",
+        4: "Apr",
+        5: "May",
+        6: "Jun",
+        7: "Jul",
+        8: "Aug",
+        9: "Sep",
+        10: "Oct",
+        11: "Nov",
+        12: "Dec",
+    }
+    monthly_co_plot = figure(
+        title="Monthly county CO (select a county)",
+        x_range=month_range,
+        height=230,
+        sizing_mode="stretch_width",
+        tools="pan,wheel_zoom,reset,save",
+        active_scroll="wheel_zoom",
+        toolbar_location="below",
+    )
+    monthly_co_plot.line(
+        x="month",
+        y="co",
+        source=monthly_chart_source,
+        line_width=2,
+        color="#4c78a8",
+    )
+    monthly_co_points = monthly_co_plot.scatter(
+        x="month",
+        y="co",
+        source=monthly_chart_source,
+        size=7,
+        color="#4c78a8",
+    )
+    monthly_co_plot.xaxis.axis_label = "Month"
+    monthly_co_plot.xaxis.ticker = list(month_labels)
+    monthly_co_plot.xaxis.major_label_overrides = month_labels
+    monthly_co_plot.yaxis.axis_label = "Mean CO (ppm)"
+    style_plot(monthly_co_plot)
+    monthly_co_plot.add_tools(
+        HoverTool(
+            renderers=[monthly_co_points],
+            tooltips=[("Month", "@month"), ("Mean CO", "@co_text")],
+        )
+    )
+
+    temperature_plot = figure(
+        title="Monthly average temperature (select a county)",
+        x_range=month_range,
+        height=210,
+        sizing_mode="stretch_width",
+        tools="pan,wheel_zoom,reset,save",
+        active_scroll="wheel_zoom",
+        toolbar_location="below",
+    )
+    temperature_points = temperature_plot.scatter(
+        x="month",
+        y="avg_temp",
+        source=monthly_chart_source,
+        size=7,
+        color="#e15759",
+    )
+    temperature_plot.line(
+        x="month",
+        y="avg_temp",
+        source=monthly_chart_source,
+        line_width=2,
+        color="#e15759",
+    )
+    temperature_plot.xaxis.axis_label = "Month"
+    temperature_plot.xaxis.ticker = list(month_labels)
+    temperature_plot.xaxis.major_label_overrides = month_labels
+    temperature_plot.yaxis.axis_label = "Average temperature (°F)"
+    style_plot(temperature_plot)
+    temperature_plot.add_tools(
+        HoverTool(
+            renderers=[temperature_points],
+            tooltips=[("Month", "@month"), ("Average temperature", "@temperature_text")],
+        )
+    )
+
+    precipitation_plot = figure(
+        title="Monthly precipitation (select a county)",
+        x_range=month_range,
+        height=210,
+        sizing_mode="stretch_width",
+        tools="pan,wheel_zoom,reset,save",
+        active_scroll="wheel_zoom",
+        toolbar_location="below",
+    )
+    precipitation_bars = precipitation_plot.vbar(
+        x="month",
+        top="precip",
+        width=0.7,
+        source=monthly_chart_source,
+        color="#76b7b2",
+    )
+    precipitation_plot.xaxis.axis_label = "Month"
+    precipitation_plot.xaxis.ticker = list(month_labels)
+    precipitation_plot.xaxis.major_label_overrides = month_labels
+    precipitation_plot.yaxis.axis_label = "Precipitation (in)"
+    style_plot(precipitation_plot)
+    precipitation_plot.add_tools(
+        HoverTool(
+            renderers=[precipitation_bars],
+            tooltips=[("Month", "@month"), ("Precipitation", "@precip_text")],
+        )
+    )
+
     # County search: listen to both "value" (picked completion / Enter)
     # and "value_input" (typing). Same callback for both.
     search_js = CustomJS(
@@ -607,8 +839,17 @@ def build_dashboard():
             "county_plot": county_plot,
             "county_summary_text": county_summary_text,
             "county_card": county_card,
+            "population_chart_source": population_chart_source,
+            "population_plot": population_plot,
+            "monthly_co_source": monthly_co_source,
+            "monthly_weather_source": monthly_weather_source,
+            "monthly_chart_source": monthly_chart_source,
+            "monthly_co_plot": monthly_co_plot,
+            "temperature_plot": temperature_plot,
+            "precipitation_plot": precipitation_plot,
         },
         code=f"""
+            const populationYears = {json.dumps(population_years)};
             const selectedIndex = source.selected.indices[0];
             let state = state_select.value;
             const year = Math.round(year_slider.value);
@@ -685,10 +926,93 @@ def build_dashboard():
                 ? `<p>Top 10 county means in ${{state}} for ${{year}}, using the same values shown on the map.</p>`
                 : `<p>Top county means in ${{state}} for ${{year}}. The selected county is highlighted.</p>`;
 
+            const population = {{year: [], population: [], population_text: []}};
+            if (selectedIndex !== undefined) {{
+                for (const populationYear of populationYears) {{
+                    const value = source.data[`Population_${{populationYear}}`][selectedIndex];
+                    if (!Number.isFinite(value)) continue;
+                    population.year.push(Number(populationYear));
+                    population.population.push(value);
+                    population.population_text.push(
+                        source.data[`PopulationText_${{populationYear}}`][selectedIndex]
+                    );
+                }}
+            }}
+            population_chart_source.data = population;
+            const populationMaximum = Math.max(...population.population, 0);
+            population_plot.y_range.start = 0;
+            population_plot.y_range.end = Math.max(populationMaximum * 1.1, 1);
+
+            const monthly = {{
+                month: [],
+                co: [],
+                co_text: [],
+                avg_temp: [],
+                temperature_text: [],
+                precip: [],
+                precip_text: [],
+            }};
+            if (selectedGeoid !== null) {{
+                for (let month = 1; month <= 12; month++) {{
+                    monthly.month.push(month);
+                    monthly.co.push(NaN);
+                    monthly.co_text.push("No CO data");
+                    monthly.avg_temp.push(NaN);
+                    monthly.temperature_text.push("No weather data");
+                    monthly.precip.push(NaN);
+                    monthly.precip_text.push("No weather data");
+                }}
+                const coData = monthly_co_source.data;
+                for (let i = 0; i < coData.GEOID.length; i++) {{
+                    if (coData.GEOID[i] !== selectedGeoid || Number(coData.year[i]) !== year) continue;
+                    const monthIndex = Number(coData.month[i]) - 1;
+                    const value = coData.CO[i];
+                    monthly.co[monthIndex] = value;
+                    monthly.co_text[monthIndex] = Number.isFinite(value)
+                        ? `${{value.toFixed(3)}} ppm`
+                        : "No CO data";
+                }}
+                const weatherData = monthly_weather_source.data;
+                for (let i = 0; i < weatherData.GEOID.length; i++) {{
+                    if (weatherData.GEOID[i] !== selectedGeoid || Number(weatherData.year[i]) !== year) continue;
+                    const monthIndex = Number(weatherData.month[i]) - 1;
+                    const temperature = weatherData.avg_temp[i];
+                    const precipitation = weatherData.precip[i];
+                    monthly.avg_temp[monthIndex] = temperature;
+                    monthly.temperature_text[monthIndex] = Number.isFinite(temperature)
+                        ? `${{temperature.toFixed(1)}} °F`
+                        : "No temperature data";
+                    monthly.precip[monthIndex] = precipitation;
+                    monthly.precip_text[monthIndex] = Number.isFinite(precipitation)
+                        ? `${{precipitation.toFixed(2)}} in`
+                        : "No precipitation data";
+                }}
+            }}
+            monthly_chart_source.data = monthly;
+            const countyLabel = selectedIndex === undefined
+                ? null
+                : `${{source.data.County[selectedIndex]}}, ${{source.data.State[selectedIndex]}}`;
+            const hasPopulation = population.population.length > 0;
+            const hasMonthlyCO = monthly.co.some(Number.isFinite);
+            const hasTemperature = monthly.avg_temp.some(Number.isFinite);
+            const hasPrecipitation = monthly.precip.some(Number.isFinite);
+            population_plot.title.text = countyLabel === null
+                ? "County population (select a county)"
+                : `Population estimates - ${{countyLabel}}${{hasPopulation ? "" : " (no estimates)"}}`;
+            monthly_co_plot.title.text = countyLabel === null
+                ? "Monthly county CO (select a county)"
+                : `Monthly county CO - ${{countyLabel}} (${{year}})${{hasMonthlyCO ? "" : " (no data)"}}`;
+            temperature_plot.title.text = countyLabel === null
+                ? "Monthly average temperature (select a county)"
+                : `Monthly average temperature - ${{countyLabel}} (${{year}})${{hasTemperature ? "" : " (no data)"}}`;
+            precipitation_plot.title.text = countyLabel === null
+                ? "Monthly precipitation (select a county)"
+                : `Monthly precipitation - ${{countyLabel}} (${{year}})${{hasPrecipitation ? "" : " (no data)"}}`;
+
             if (selectedIndex === undefined) {{
                 county_card.text = state === "All states"
-                    ? "<h2>County details</h2><p>Hover over a county or select one to see its readings.</p>"
-                    : `<h2>${{state}}</h2><p>Select or search for a county to see its readings.</p>`;
+                    ? "<h2>County details</h2><p>Select or search for a county to see its population, CO, and weather.</p>"
+                    : `<h2>${{state}}</h2><p>Select or search for a county to see its population, CO, and weather.</p>`;
             }} else {{
                 const county = source.data;
                 county_card.text = `
@@ -696,7 +1020,8 @@ def build_dashboard():
                     <p><strong>Status:</strong> ${{county.Status[selectedIndex]}}</p>
                     <p><strong>Annual mean:</strong> ${{county.MeanText[selectedIndex]}}</p>
                     <p><strong>Annual maximum:</strong> ${{county.MaxText[selectedIndex]}}</p>
-                    <p><strong>Daily records:</strong> ${{Number(county.DailyRecords[selectedIndex]).toLocaleString()}}</p>`;
+                    <p><strong>Daily records:</strong> ${{Number(county.DailyRecords[selectedIndex]).toLocaleString()}}</p>
+                    <p><strong>Population estimate (${{year}}):</strong> ${{county.PopulationText[selectedIndex]}}</p>`;
             }}
         """,
     )
@@ -736,6 +1061,8 @@ def build_dashboard():
                 const meanTextField = `MeanText_${year}`;
                 const maxTextField = `MaxText_${year}`;
                 const statusField = `Status_${year}`;
+                const populationField = `Population_${year}`;
+                const populationTextField = `PopulationText_${year}`;
                 const indices = [];
                 for (let i = 0; i < data.State.length; i++) {
                     if (state === "All states" || data.State[i] === state) indices.push(i);
@@ -751,6 +1078,12 @@ def build_dashboard():
                 subset.MeanText = indices.map((i) => data[meanTextField][i]);
                 subset.MaxText = indices.map((i) => data[maxTextField][i]);
                 subset.Status = indices.map((i) => data[statusField][i]);
+                subset.Population = indices.map((i) =>
+                    data[populationField] === undefined ? NaN : data[populationField][i]);
+                subset.PopulationText = indices.map((i) =>
+                    data[populationTextField] === undefined
+                        ? "No estimate available"
+                        : data[populationTextField][i]);
                 source.data = subset;
                 const selectionIndex = selectedGeoid === null
                     ? -1
@@ -843,6 +1176,11 @@ def build_dashboard():
         sizing_mode="stretch_width",
         styles=TEXT_STYLE,
     )
+    county_context_intro = Div(
+        text="<h2>County population and monthly context</h2><p>Select a county on the map to view its annual population estimates and compare monthly CO with temperature and precipitation for the selected year. The monthly panels share a calendar axis and keep their units separate.</p>",
+        sizing_mode="stretch_width",
+        styles=TEXT_STYLE,
+    )
     layout = column(
         controls,
         map_note,
@@ -850,6 +1188,14 @@ def build_dashboard():
         charts_intro,
         trend_summary,
         row(trend_plot, column(county_summary_text, county_plot), sizing_mode="stretch_width"),
+        county_context_intro,
+        population_plot,
+        row(
+            monthly_co_plot,
+            temperature_plot,
+            precipitation_plot,
+            sizing_mode="stretch_width",
+        ),
         sizing_mode="stretch_width",
     )
 
