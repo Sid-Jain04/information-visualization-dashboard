@@ -14,6 +14,7 @@ from bokeh.models import (
     CustomJS,
     Div,
     HoverTool,
+    InlineStyleSheet,
     LinearColorMapper,
     Range1d,
     Select,
@@ -42,6 +43,41 @@ EXCLUDED_AREAS = {
     "Commonwealth of the Northern Mariana Islands",
 }
 MERCATOR_WORLD_WIDTH = 2 * np.pi * 6378137
+
+# Site style (matches src/style.css)
+FONT = "Arial, sans-serif"
+TEXT_COLOR = "#202b35"
+MUTED_COLOR = "#4b5965"
+TEXT_STYLE = {"font-family": FONT, "color": TEXT_COLOR}
+WIDGET_CSS = InlineStyleSheet(css=f":host {{ font-family: {FONT}; color: {TEXT_COLOR}; }}")
+
+
+def to_mercator(lon, lat):
+    radius = 6378137
+    x = radius * np.radians(lon)
+    y = radius * np.log(np.tan(np.pi / 4 + np.radians(lat) / 2))
+    return float(x), float(y)
+
+
+def lower48_view():
+    """Map view that frames the lower 48 states instead of the whole world extent."""
+    min_x, min_y = to_mercator(-126, 23)
+    max_x, max_y = to_mercator(-65, 50)
+    return {"min_x": min_x, "max_x": max_x, "min_y": min_y, "max_y": max_y}
+
+
+def style_plot(plot):
+    """Use the site's font and text colors on titles, axes, and labels."""
+    plot.title.text_font = FONT
+    plot.title.text_color = TEXT_COLOR
+    plot.title.text_font_size = "15px"
+    plot.axis.axis_label_text_font = FONT
+    plot.axis.axis_label_text_color = MUTED_COLOR
+    plot.axis.axis_label_text_font_style = "normal"
+    plot.axis.major_label_text_font = FONT
+    plot.axis.major_label_text_color = MUTED_COLOR
+    plot.outline_line_color = None
+    return plot
 
 
 def normalize_name(value):
@@ -285,7 +321,7 @@ def build_dashboard():
     if monitored.empty:
         raise ValueError("No 2025 CO readings matched the county boundary data.")
 
-    low = float(monitored.min())
+    low = 0.0  # CO concentrations start at zero; tiny negative readings are instrument noise
     high = float(monitored.max())
     if high <= low:
         high = low + 1e-9
@@ -308,6 +344,7 @@ def build_dashboard():
     trend_summary = Div(
         text="<p>Day-weighted average across monitoring site-years with at least 75% annual completeness; the dashed line marks the selected year when available.</p>",
         sizing_mode="stretch_width",
+        styles=TEXT_STYLE,
     )
     initial_counties = county_summary.dropna(subset=["MeanCO"]).nlargest(10, "MeanCO")
     county_bar_source = ColumnDataSource(
@@ -323,6 +360,7 @@ def build_dashboard():
     county_summary_text = Div(
         text=f"<p>Highest county mean readings in {DEFAULT_YEAR}; the selected county is highlighted.</p>",
         sizing_mode="stretch_width",
+        styles=TEXT_STYLE,
     )
     year_slider = Slider(
         title="Year",
@@ -331,12 +369,13 @@ def build_dashboard():
         value=DEFAULT_YEAR,
         step=1,
         width=320,
+        stylesheets=[WIDGET_CSS],
     )
     year_display = Div(
         text=f"<strong>{DEFAULT_YEAR}</strong>",
         width=60,
         height=40,
-        styles={"display": "flex", "align-items": "center"},
+        styles={"display": "flex", "align-items": "center", **TEXT_STYLE},
     )
     state_options = ["All states"] + sorted(available_states)
     state_select = Select(
@@ -344,27 +383,35 @@ def build_dashboard():
         value="All states",
         options=state_options,
         width=220,
+        stylesheets=[WIDGET_CSS],
     )
     county_search = AutocompleteInput(
         title="County search",
         value="",
         completions=counties["Label"].drop_duplicates().tolist(),
         width=360,
+        stylesheets=[WIDGET_CSS],
     )
     county_card = Div(
         text="<h2>County details</h2><p>Hover over a county or search for one.</p>",
         width=260,
         sizing_mode="stretch_height",
+        styles=TEXT_STYLE,
     )
-    full_bounds = {
-        "min_x": float(counties["min_x"].min()),
-        "max_x": float(counties["max_x"].max()),
-        "min_y": float(counties["min_y"].min()),
-        "max_y": float(counties["max_y"].max()),
-    }
+    map_note = Div(
+        text=(
+            "<p>Each county is colored by its average carbon monoxide (CO) for the selected year, in ppm. "
+            "<strong>Gray counties have no monitor</strong>: that means no data, not zero CO.</p>"
+        ),
+        sizing_mode="stretch_width",
+        styles={**TEXT_STYLE, "color": MUTED_COLOR},
+    )
+    # Start (and reset to) a view of the lower 48 states. Alaska, Hawaii, and
+    # Puerto Rico are still on the map: pan, zoom, or pick them in the State menu.
+    full_bounds = lower48_view()
 
     plot = figure(
-        title="Daily carbon monoxide by county (2025)",
+        title=f"Average carbon monoxide by county ({DEFAULT_YEAR})",
         x_range=Range1d(
             full_bounds["min_x"],
             full_bounds["max_x"],
@@ -419,8 +466,14 @@ def build_dashboard():
     color_bar = ColorBar(
         color_mapper=mapper,
         title=f"Annual mean ({DEFAULT_YEAR}, ppm)",
+        title_text_font=FONT,
+        title_text_color=MUTED_COLOR,
+        title_text_font_style="normal",
+        major_label_text_font=FONT,
+        major_label_text_color=MUTED_COLOR,
     )
     plot.add_layout(color_bar, "right")
+    style_plot(plot)
     plot.axis.visible = False
     plot.grid.visible = False
 
@@ -455,6 +508,7 @@ def build_dashboard():
     )
     trend_plot.xaxis.axis_label = "Year"
     trend_plot.yaxis.axis_label = "Annual mean CO (ppm)"
+    style_plot(trend_plot)
     trend_plot.add_tools(
         HoverTool(
             renderers=[trend_points],
@@ -474,10 +528,12 @@ def build_dashboard():
     )
     trend_plot.add_layout(year_marker)
 
+    # Horizontal bars so county names read left to right; highest county on top
+    # (categorical factors are listed bottom-to-top, hence the reversal).
     county_plot = figure(
-        title=f"Highest county mean readings - All states ({DEFAULT_YEAR})",
-        x_range=initial_counties["Label"].tolist(),
-        y_range=Range1d(
+        title=f"Top counties - All states ({DEFAULT_YEAR})",
+        y_range=initial_counties["Label"].tolist()[::-1],
+        x_range=Range1d(
             0,
             max(float(initial_counties["MeanCO"].max()) * 1.1, 0.01),
         ),
@@ -485,16 +541,16 @@ def build_dashboard():
         sizing_mode="stretch_width",
         tools="",
     )
-    county_bars = county_plot.vbar(
-        x="county",
-        top="MeanCO",
-        width=0.75,
+    county_bars = county_plot.hbar(
+        y="county",
+        right="MeanCO",
+        height=0.7,
         source=county_bar_source,
         color="bar_color",
     )
-    county_plot.xaxis.axis_label = "County"
-    county_plot.xaxis.major_label_orientation = 0.8
-    county_plot.yaxis.axis_label = "Annual mean CO (ppm)"
+    county_plot.xaxis.axis_label = "Annual mean CO (ppm)"
+    county_plot.ygrid.grid_line_color = None
+    style_plot(county_plot)
     county_plot.add_tools(
         HoverTool(
             renderers=[county_bars],
@@ -620,11 +676,11 @@ def build_dashboard():
                 MeanText: visible.map((row) => row.MeanText),
                 bar_color: visible.map((row) => row.GEOID === selectedGeoid ? "#f28e2b" : "#4c78a8"),
             }};
-            county_plot.x_range.factors = visible.map((row) => row.county);
+            county_plot.y_range.factors = visible.map((row) => row.county).reverse();
             const maximum = visible.length ? Math.max(...visible.map((row) => row.MeanCO)) : 0;
-            county_plot.y_range.start = 0;
-            county_plot.y_range.end = Math.max(maximum * 1.1, 0.01);
-            county_plot.title.text = `Highest county mean readings - ${{state}} (${{year}})`;
+            county_plot.x_range.start = 0;
+            county_plot.x_range.end = Math.max(maximum * 1.1, 0.01);
+            county_plot.title.text = `Top counties - ${{state}} (${{year}})`;
             county_summary_text.text = selectedGeoid === null
                 ? `<p>Top 10 county means in ${{state}} for ${{year}}, using the same values shown on the map.</p>`
                 : `<p>Top county means in ${{state}} for ${{year}}. The selected county is highlighted.</p>`;
@@ -701,15 +757,14 @@ def build_dashboard():
                     : subset.GEOID.indexOf(selectedGeoid);
                 source.selected.indices = selectionIndex < 0 ? [] : [selectionIndex];
                 year_display.text = `<strong>${year}</strong>`;
-                plot.title.text = `Daily carbon monoxide by county (${year})`;
+                plot.title.text = `Average carbon monoxide by county (${year})`;
                 color_bar.title = `Annual mean (${year}, ppm)`;
 
                 const allMeans = data[meanField].filter(Number.isFinite);
                 if (allMeans.length > 0) {
-                    const low = Math.min(...allMeans);
                     const high = Math.max(...allMeans);
-                    mapper.low = low;
-                    mapper.high = high > low ? high : low + 1e-9;
+                    mapper.low = 0;
+                    mapper.high = high > 0 ? high : 1e-9;
                 }
 
                 if (stateChanged) {
@@ -786,9 +841,11 @@ def build_dashboard():
     charts_intro = Div(
         text="<h2>State trends and county readings</h2><p>Select a state above, or click a county on the map, to update both charts. The state trend uses annual site readings; the county chart uses the same selected-year means as the map.</p>",
         sizing_mode="stretch_width",
+        styles=TEXT_STYLE,
     )
     layout = column(
         controls,
+        map_note,
         row(plot, county_card, sizing_mode="stretch_width"),
         charts_intro,
         trend_summary,

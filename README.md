@@ -5,7 +5,7 @@ County-level view of where carbon monoxide is measured in the U.S., what monitor
 ## Project layout
 
 ```
-data/                     not in git (see "Getting the data")
+data/                     clean/ and archive_v1/ are in git; raw/ is not (see "Getting the data")
   raw/epa/                EPA AQS daily CO files, daily_42101_2015.csv … 2026.csv
   raw/census/             Census county population, 2010–2020 and 2020–2025
   raw/weather/            NOAA Global Summary of the Day, one folder per year
@@ -34,6 +34,8 @@ dashboard/                final project
 3. Dashboard work reads only from `data/clean/`
 
 ## Getting the data
+
+`data/clean/` is committed, so the site, the dashboard build, and the analysis notebooks work after cloning. Only re-running the cleaning pipeline needs the raw files below (about 15 GB, not in git). The v1 daily files in `data/archive_v1/epa_daily_v1/` are identical to `data/clean/Daily_CO2_*.csv` and are not committed.
 
 - **EPA:** https://aqs.epa.gov/aqsweb/airdata/download_files.html → Daily Data → Criteria Gases → CO (42101), 2015–2026 → unzip into `data/raw/epa/`
 - **Census:** county population estimates 2010–2020 and 2020–2025 → `data/raw/census/`

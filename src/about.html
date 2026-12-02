@@ -46,6 +46,35 @@
            present there on a given day. The dataset does not by itself describe population density, land use, 
            traffic, industry, or how people are distributed within a county; calculating density requires separate 
            land-area data.</p>
+
+
+      <h2>How we cleaned and combined the data</h2>
+      <p>We joined the EPA, Census, and NOAA data using each county’s five-digit FIPS code.</p>
+      <ul>
+        <li><strong>EPA carbon monoxide.</strong> About 2 million daily readings from
+          383 monitoring locations in 197 counties, across 12 annual files
+          (January 2015–June 2026). We identified monitors by latitude and longitude
+          and matched county names to Census FIPS codes. Monthly and yearly values
+          use the daily readings available for each period.</li>
+        <li><strong>Census population.</strong> County records only. We cleaned up
+          inconsistent delimiters and commas in population figures, then merged the
+          2010–2020 and 2020–2025 files. For 2020, we used the newer estimate.</li>
+        <li><strong>NOAA weather.</strong> U.S. stations only. We left missing values
+          and unreported precipitation blank and kept station-months with reports
+          for at least 80% of days. We assigned stations to counties and averaged
+          their values by county and month.</li>
+        <li><strong>Population density.</strong> We divided the 2020 population
+          estimate by land area from the Census Bureau’s 2010 county boundary file.
+          In people per square mile, the groups were rural (under 100), suburban
+          (100 to under 1,000), and urban (1,000 or more).</li>
+      </ul>
+
+      <h2>Limitations</h2>
+      <p>Our team's CO analysis has a few main limitations. First, monitors cover only 197 counties, and each reading reflects conditions at the monitoring site.
+        This limits what we can infer about air quality across an entire county.
+        Second, we pooled the EPA’s 1-hour and 8-hour series when calculating daily averages, so those averages combine readings taken over different time windows.
+        Third, we set no minimum for monthly coverage. A month with only few readings carries the same weight as a month with complete coverage.</p>
+
       </section>
     </main>
   </body>

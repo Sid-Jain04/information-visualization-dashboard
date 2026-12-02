@@ -1,0 +1,6 @@
+step,rows_before,rows_after,change,note
+Keep 1-hour series for concentrations,2023812,1011914,-1011898,8-hour rows kept separately for daily 8-hr max
+Drop 'Excluded' twin when an 'Included' row exists,1011914,1011795,-119,
+Keep days with >=75% of hours,1011795,989367,-22428,
+Drop daily means below -0.2 ppm (zero drift),989367,988614,-753,
+Keep one POC per site-year (most valid days),988614,979972,-8642,

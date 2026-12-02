@@ -1,0 +1,4 @@
+step,rows_before,rows_after,change,note
+Issue 1: collapse to one row per monitor-day,2023812,1003950,-1019862,mean of that monitor's rows for the day
+Issue 3a: set aside partial year 2026,1003950,987878,-16072,"kept in files, excluded from annual comparisons"
+Issue 3b: drop monitor-years with <75% of days,2973,2634,-339,unit is now monitor-year
