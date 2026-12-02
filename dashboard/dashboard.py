@@ -1,0 +1,784 @@
+import json
+import re
+import unicodedata
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from bokeh.layouts import column, row
+from bokeh.models import (
+    AutocompleteInput,
+    ColorBar,
+    ColumnDataSource,
+    CustomJS,
+    Div,
+    HoverTool,
+    LinearColorMapper,
+    Range1d,
+    Select,
+    Slider,
+    Span,
+    TapTool,
+    WMTSTileSource,
+)
+from bokeh.palettes import Viridis256
+from bokeh.plotting import figure, output_file, save
+from bokeh.transform import transform
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA_DIR = ROOT / "data" / "clean"
+SITE_YEAR_FILE = ROOT / "data" / "clean" / "epa_site_year_v2.csv"
+COUNTY_SHAPES_FILE = ROOT / "dashboard" / "us_counties.geojson"
+OUTPUT_FILE = ROOT / "src" / "bokeh_dashboard.html"
+DEFAULT_YEAR = 2025
+FIRST_TREND_YEAR = 2015
+LAST_TREND_YEAR = 2025
+EXCLUDED_AREAS = {
+    "American Samoa",
+    "Guam",
+    "Commonwealth of the Northern Mariana Islands",
+}
+MERCATOR_WORLD_WIDTH = 2 * np.pi * 6378137
+
+
+def normalize_name(value):
+    value = unicodedata.normalize("NFKD", str(value))
+    value = value.encode("ascii", "ignore").decode("ascii").casefold()
+    value = re.sub(r"\bsaint\b", "st", value)
+    value = re.sub(
+        r"\bcity and borough\b",
+        " ",
+        value,
+    )
+    value = re.sub(
+        r"\b(county|parish|borough|census area|municipality|municipio|of|the|and)\b",
+        " ",
+        value,
+    )
+    return re.sub(r"[^a-z0-9]", "", value)
+
+
+def county_outer_rings(feature):
+    properties = feature["properties"]
+    geometry = feature["geometry"]
+    if geometry["type"] == "Polygon":
+        polygons = [geometry["coordinates"]]
+    elif geometry["type"] == "MultiPolygon":
+        polygons = geometry["coordinates"]
+    else:
+        return []
+
+    rings = []
+    for polygon in polygons:
+        ring = polygon[0]
+        xs = [point[0] for point in ring]
+        ys = [point[1] for point in ring]
+        if properties["state"] == "Alaska" and sum(xs) / len(xs) > 0:
+            xs = [x - MERCATOR_WORLD_WIDTH for x in xs]
+        rings.append((xs, ys))
+    return rings
+
+
+def available_data_years():
+    years = []
+    for path in DATA_DIR.glob("Daily_CO2_*.csv"):
+        match = re.fullmatch(r"Daily_CO2_(\d{4})", path.stem)
+        if match:
+            years.append(int(match.group(1)))
+    return sorted(years)
+
+
+def load_counties(data_years):
+    metrics_by_year = {}
+    for year in data_years:
+        data_file = DATA_DIR / f"Daily_CO2_{year}.csv"
+        readings = pd.read_csv(
+            data_file,
+            usecols=["Arithmetic Mean", "State Name", "County Name"],
+        ).dropna(subset=["Arithmetic Mean", "State Name", "County Name"])
+        readings = readings.groupby(
+            ["State Name", "County Name"], as_index=False
+        ).agg(
+            MeanCO=("Arithmetic Mean", "mean"),
+            MaxCO=("Arithmetic Mean", "max"),
+            DailyRecords=("Arithmetic Mean", "count"),
+        )
+        metrics_by_year[year] = {
+            (
+                normalize_name(row["State Name"]),
+                normalize_name(row["County Name"]),
+            ): (row["MeanCO"], row["MaxCO"], row["DailyRecords"])
+            for row in readings.to_dict("records")
+        }
+
+    geojson = json.loads(COUNTY_SHAPES_FILE.read_text(encoding="utf-8"))
+    counties = []
+    for feature in geojson["features"]:
+        properties = feature["properties"]
+        if properties["state"] in EXCLUDED_AREAS:
+            continue
+        polygon_coordinates = county_outer_rings(feature)
+        if not polygon_coordinates:
+            continue
+
+        all_x = [x for xs, _ in polygon_coordinates for x in xs]
+        all_y = [y for _, ys in polygon_coordinates for y in ys]
+        geoid = properties["geoid"]
+        key = (
+            normalize_name(properties["state"]),
+            normalize_name(properties["county"]),
+        )
+        matched = metrics_by_year[DEFAULT_YEAR].get(key)
+        mean_co = float(matched[0]) if matched is not None else np.nan
+        max_co = float(matched[1]) if matched is not None else np.nan
+        daily_records = int(matched[2]) if matched is not None else 0
+
+        for xs, ys in polygon_coordinates:
+            county = {
+                "GEOID": geoid,
+                "County": properties["county"],
+                "State": properties["state"],
+                "Label": f'{properties["county"]}, {properties["state"]}',
+                "xs": xs,
+                "ys": ys,
+                "MeanCO": mean_co,
+                "MaxCO": max_co,
+                "DailyRecords": daily_records,
+                "Status": "Monitored" if matched is not None else "No matched reading",
+                "MeanText": f"{mean_co:.3f} ppm" if matched is not None else "No matched reading",
+                "MaxText": f"{max_co:.3f} ppm" if matched is not None else "—",
+                "min_x": min(all_x),
+                "max_x": max(all_x),
+                "min_y": min(all_y),
+                "max_y": max(all_y),
+            }
+            for year in data_years:
+                year_metrics = metrics_by_year[year].get(key)
+                year_mean = float(year_metrics[0]) if year_metrics is not None else np.nan
+                year_max = float(year_metrics[1]) if year_metrics is not None else np.nan
+                year_records = int(year_metrics[2]) if year_metrics is not None else 0
+                county[f"MeanCO_{year}"] = year_mean
+                county[f"MaxCO_{year}"] = year_max
+                county[f"DailyRecords_{year}"] = year_records
+                county[f"MeanText_{year}"] = (
+                    f"{year_mean:.3f} ppm" if year_metrics is not None else "No matched reading"
+                )
+                county[f"MaxText_{year}"] = (
+                    f"{year_max:.3f} ppm" if year_metrics is not None else "—"
+                )
+                county[f"Status_{year}"] = (
+                    "Monitored" if year_metrics is not None else "No matched reading"
+                )
+            counties.append(county)
+
+    return pd.DataFrame(counties)
+
+
+def load_site_year_data():
+    site_years = pd.read_csv(
+        SITE_YEAR_FILE,
+        usecols=[
+            "site_id",
+            "year",
+            "co_mean",
+            "days",
+            "complete_annual75",
+            "state",
+        ],
+        dtype={"site_id": str},
+    )
+    return site_years.dropna(subset=["site_id", "year"]).copy()
+
+
+def build_state_trends(site_years, available_states):
+    complete = site_years[
+        site_years["year"].between(FIRST_TREND_YEAR, LAST_TREND_YEAR)
+        & site_years["complete_annual75"].fillna(False)
+        & site_years["co_mean"].notna()
+        & site_years["days"].gt(0)
+        & site_years["state"].isin(available_states)
+    ].copy()
+    complete["weighted_mean"] = complete["co_mean"] * complete["days"]
+
+    def summarize(group_columns):
+        summary = complete.groupby(group_columns, as_index=False).agg(
+            weighted_mean=("weighted_mean", "sum"),
+            days=("days", "sum"),
+            sites=("site_id", "nunique"),
+        )
+        summary["MeanCO"] = summary["weighted_mean"] / summary["days"]
+        return summary
+
+    state_trends = summarize(["state", "year"]).rename(columns={"state": "State"})
+    national_trend = summarize(["year"])
+    national_trend["State"] = "All states"
+    return pd.concat(
+        [
+            national_trend[["State", "year", "MeanCO", "sites", "days"]],
+            state_trends[["State", "year", "MeanCO", "sites", "days"]],
+        ],
+        ignore_index=True,
+    )
+
+
+def build_trend_series(trends, state):
+    rows = trends.loc[trends["State"] == state].set_index("year")
+    years = list(range(FIRST_TREND_YEAR, LAST_TREND_YEAR + 1))
+    means = [
+        float(rows.at[year, "MeanCO"]) if year in rows.index else np.nan
+        for year in years
+    ]
+    sites = [int(rows.at[year, "sites"]) if year in rows.index else 0 for year in years]
+    return {
+        "year": years,
+        "mean": means,
+        "mean_text": [
+            f"{value:.3f} ppm" if np.isfinite(value) else "No data"
+            for value in means
+        ],
+        "sites": sites,
+    }
+
+
+def build_state_outlines(counties):
+    outlines = {}
+    for state in counties["State"].drop_duplicates():
+        edges = {}
+        state_rows = counties.loc[counties["State"] == state, ["xs", "ys"]]
+        for xs, ys in state_rows.itertuples(index=False, name=None):
+            points = list(zip(xs, ys))
+            for start, end in zip(points, points[1:]):
+                edge = tuple(sorted((start, end)))
+                edges[edge] = edges.get(edge, 0) + 1
+
+        boundary = [edge for edge, count in edges.items() if count == 1]
+        outlines[state] = {
+            "xs": [[start[0], end[0]] for start, end in boundary],
+            "ys": [[start[1], end[1]] for start, end in boundary],
+        }
+    return outlines
+
+
+def build_dashboard():
+    data_years = available_data_years()
+    if not data_years:
+        raise FileNotFoundError(f"No annual county datasets found in {DATA_DIR}.")
+    if DEFAULT_YEAR not in data_years:
+        raise FileNotFoundError(
+            f"Default dashboard year {DEFAULT_YEAR} is missing from {DATA_DIR}."
+        )
+    if data_years != list(range(data_years[0], data_years[-1] + 1)):
+        raise ValueError("Annual county datasets must be available for consecutive years.")
+
+    counties = load_counties(data_years)
+    site_years = load_site_year_data()
+    available_states = set(counties["State"])
+    state_trends = build_state_trends(site_years, available_states)
+    if state_trends.empty:
+        raise ValueError("No complete annual site data matched the county states.")
+    state_outlines = build_state_outlines(counties)
+
+    monitored = counties["MeanCO"].dropna()
+    if monitored.empty:
+        raise ValueError("No 2025 CO readings matched the county boundary data.")
+
+    low = float(monitored.min())
+    high = float(monitored.max())
+    if high <= low:
+        high = low + 1e-9
+    mapper = LinearColorMapper(
+        palette=Viridis256,
+        low=low,
+        high=high,
+        nan_color="#bdbdbd",
+    )
+
+    all_source = ColumnDataSource(counties)
+    source = ColumnDataSource(counties.copy())
+    county_summary = counties.drop_duplicates("GEOID")[
+        ["GEOID", "County", "State", "Label", "MeanCO", "MeanText"]
+    ]
+    outline_source = ColumnDataSource(data={"xs": [], "ys": []})
+    zoom_state = ColumnDataSource(data={"token": [0]})
+    trend_data_source = ColumnDataSource(state_trends)
+    trend_source = ColumnDataSource(build_trend_series(state_trends, "All states"))
+    trend_summary = Div(
+        text="<p>Day-weighted average across monitoring site-years with at least 75% annual completeness; the dashed line marks the selected year when available.</p>",
+        sizing_mode="stretch_width",
+    )
+    initial_counties = county_summary.dropna(subset=["MeanCO"]).nlargest(10, "MeanCO")
+    county_bar_source = ColumnDataSource(
+        data={
+            "GEOID": initial_counties["GEOID"].tolist(),
+            "county": initial_counties["Label"].tolist(),
+            "State": initial_counties["State"].tolist(),
+            "MeanCO": initial_counties["MeanCO"].tolist(),
+            "MeanText": initial_counties["MeanText"].tolist(),
+            "bar_color": ["#4c78a8"] * len(initial_counties),
+        }
+    )
+    county_summary_text = Div(
+        text=f"<p>Highest county mean readings in {DEFAULT_YEAR}; the selected county is highlighted.</p>",
+        sizing_mode="stretch_width",
+    )
+    year_slider = Slider(
+        title="Year",
+        start=data_years[0],
+        end=data_years[-1],
+        value=DEFAULT_YEAR,
+        step=1,
+        width=320,
+    )
+    year_display = Div(
+        text=f"<strong>{DEFAULT_YEAR}</strong>",
+        width=60,
+        height=40,
+        styles={"display": "flex", "align-items": "center"},
+    )
+    state_options = ["All states"] + sorted(available_states)
+    state_select = Select(
+        title="State",
+        value="All states",
+        options=state_options,
+        width=220,
+    )
+    county_search = AutocompleteInput(
+        title="County search",
+        value="",
+        completions=counties["Label"].drop_duplicates().tolist(),
+        width=360,
+    )
+    county_card = Div(
+        text="<h2>County details</h2><p>Hover over a county or search for one.</p>",
+        width=260,
+        sizing_mode="stretch_height",
+    )
+    full_bounds = {
+        "min_x": float(counties["min_x"].min()),
+        "max_x": float(counties["max_x"].max()),
+        "min_y": float(counties["min_y"].min()),
+        "max_y": float(counties["max_y"].max()),
+    }
+
+    plot = figure(
+        title="Daily carbon monoxide by county (2025)",
+        x_range=Range1d(
+            full_bounds["min_x"],
+            full_bounds["max_x"],
+        ),
+        y_range=Range1d(
+            full_bounds["min_y"],
+            full_bounds["max_y"],
+        ),
+        x_axis_type="mercator",
+        y_axis_type="mercator",
+        height=650,
+        sizing_mode="stretch_width",
+        tools=["pan", "wheel_zoom", "reset", "save"],
+        active_scroll="wheel_zoom",
+        toolbar_location="below",
+    )
+    plot.add_tile(
+        WMTSTileSource(
+            url="https://tile.openstreetmap.de/{Z}/{X}/{Y}.png",
+            attribution="&copy; OpenStreetMap contributors",
+        )
+    )
+    counties_renderer = plot.patches(
+        xs="xs",
+        ys="ys",
+        source=source,
+        fill_color=transform("MeanCO", mapper),
+        fill_alpha=0.85,
+        line_color="#ffffff",
+        line_width=0.35,
+    )
+    plot.multi_line(
+        xs="xs",
+        ys="ys",
+        source=outline_source,
+        line_color="#2b6cb0",
+        line_width=2.5,
+    )
+    plot.add_tools(
+        HoverTool(
+            renderers=[counties_renderer],
+            tooltips=[
+                ("County", "@County"),
+                ("State", "@State"),
+                ("Status", "@Status"),
+                ("Annual mean", "@MeanText"),
+                ("Annual maximum", "@MaxText"),
+                ("Daily records", "@DailyRecords{0,0}"),
+            ],
+        )
+    )
+    color_bar = ColorBar(
+        color_mapper=mapper,
+        title=f"Annual mean ({DEFAULT_YEAR}, ppm)",
+    )
+    plot.add_layout(color_bar, "right")
+    plot.axis.visible = False
+    plot.grid.visible = False
+
+    tap_tool = TapTool(renderers=[counties_renderer])
+    plot.add_tools(tap_tool)
+    plot.toolbar.active_tap = tap_tool
+
+    trend_max = float(state_trends["MeanCO"].max())
+    trend_plot = figure(
+        title="CO trend - All states",
+        x_range=Range1d(FIRST_TREND_YEAR - 0.5, LAST_TREND_YEAR + 0.5),
+        y_range=Range1d(0, max(trend_max * 1.1, 0.01)),
+        height=340,
+        sizing_mode="stretch_width",
+        tools=["pan", "wheel_zoom", "reset", "save"],
+        active_scroll="wheel_zoom",
+        toolbar_location="below",
+    )
+    trend_plot.line(
+        x="year",
+        y="mean",
+        source=trend_source,
+        line_width=2,
+        color="#4c78a8",
+    )
+    trend_points = trend_plot.scatter(
+        x="year",
+        y="mean",
+        source=trend_source,
+        size=8,
+        color="#4c78a8",
+    )
+    trend_plot.xaxis.axis_label = "Year"
+    trend_plot.yaxis.axis_label = "Annual mean CO (ppm)"
+    trend_plot.add_tools(
+        HoverTool(
+            renderers=[trend_points],
+            tooltips=[
+                ("Year", "@year"),
+                ("Annual mean", "@mean_text"),
+                ("Monitoring sites", "@sites"),
+            ],
+        )
+    )
+    year_marker = Span(
+        location=DEFAULT_YEAR,
+        dimension="height",
+        line_color="#f28e2b",
+        line_dash="dashed",
+        line_width=2,
+    )
+    trend_plot.add_layout(year_marker)
+
+    county_plot = figure(
+        title=f"Highest county mean readings - All states ({DEFAULT_YEAR})",
+        x_range=initial_counties["Label"].tolist(),
+        y_range=Range1d(
+            0,
+            max(float(initial_counties["MeanCO"].max()) * 1.1, 0.01),
+        ),
+        height=340,
+        sizing_mode="stretch_width",
+        tools="",
+    )
+    county_bars = county_plot.vbar(
+        x="county",
+        top="MeanCO",
+        width=0.75,
+        source=county_bar_source,
+        color="bar_color",
+    )
+    county_plot.xaxis.axis_label = "County"
+    county_plot.xaxis.major_label_orientation = 0.8
+    county_plot.yaxis.axis_label = "Annual mean CO (ppm)"
+    county_plot.add_tools(
+        HoverTool(
+            renderers=[county_bars],
+            tooltips=[
+                ("County", "@county"),
+                ("State", "@State"),
+                ("Annual mean", "@MeanText"),
+            ],
+        )
+    )
+
+    county_search.js_on_change(
+        "value_input",
+        CustomJS(
+            args={
+                "source": source,
+                "county_card": county_card,
+                "plot": plot,
+                "zoom_state": zoom_state,
+            },
+            code="""
+                const index = source.data.Label.indexOf(cb_obj.value_input);
+                if (index < 0) return;
+
+                zoom_state.data = {token: [zoom_state.data.token[0] + 1]};
+                source.selected.indices = [index];
+                const data = source.data;
+                const paddingX = Math.max((data.max_x[index] - data.min_x[index]) * 0.1, 30000);
+                const paddingY = Math.max((data.max_y[index] - data.min_y[index]) * 0.1, 30000);
+                plot.x_range.start = data.min_x[index] - paddingX;
+                plot.x_range.end = data.max_x[index] + paddingX;
+                plot.y_range.start = data.min_y[index] - paddingY;
+                plot.y_range.end = data.max_y[index] + paddingY;
+            """,
+        ),
+    )
+
+    chart_update = CustomJS(
+        args={
+            "source": source,
+            "all_source": all_source,
+            "state_select": state_select,
+            "year_slider": year_slider,
+            "trend_data_source": trend_data_source,
+            "trend_source": trend_source,
+            "trend_plot": trend_plot,
+            "year_marker": year_marker,
+            "trend_summary": trend_summary,
+            "county_bar_source": county_bar_source,
+            "county_plot": county_plot,
+            "county_summary_text": county_summary_text,
+            "county_card": county_card,
+        },
+        code=f"""
+            const selectedIndex = source.selected.indices[0];
+            let state = state_select.value;
+            const year = Math.round(year_slider.value);
+            let selectedGeoid = null;
+            if (selectedIndex !== undefined) {{
+                state = source.data.State[selectedIndex];
+                selectedGeoid = source.data.GEOID[selectedIndex];
+            }}
+
+            const trendData = trend_data_source.data;
+            const trendsByYear = new Map();
+            for (let i = 0; i < trendData.year.length; i++) {{
+                if (trendData.State[i] === state) {{
+                    trendsByYear.set(trendData.year[i], i);
+                }}
+            }}
+            const trend = {{year: [], mean: [], mean_text: [], sites: []}};
+            for (let year = {FIRST_TREND_YEAR}; year <= {LAST_TREND_YEAR}; year++) {{
+                const index = trendsByYear.get(year);
+                trend.year.push(year);
+                trend.mean.push(index === undefined ? NaN : trendData.MeanCO[index]);
+                trend.mean_text.push(index === undefined
+                    ? "No qualifying data"
+                    : `${{trendData.MeanCO[index].toFixed(3)}} ppm`);
+                trend.sites.push(index === undefined ? 0 : trendData.sites[index]);
+            }}
+            trend_source.data = trend;
+            const trendMaximum = Math.max(...trend.mean.filter(Number.isFinite), 0);
+            trend_plot.y_range.start = 0;
+            trend_plot.y_range.end = Math.max(trendMaximum * 1.1, 0.01);
+            year_marker.location = year;
+            year_marker.visible = year >= {FIRST_TREND_YEAR} && year <= {LAST_TREND_YEAR};
+            trend_plot.title.text = `CO trend - ${{state}}`;
+            trend_summary.text = `<p>Day-weighted average across monitoring site-years with at least 75% annual completeness. Showing ${{state}} from {FIRST_TREND_YEAR} to {LAST_TREND_YEAR}; dashed line marks the selected map year when available.</p>`;
+
+            const countyData = all_source.data;
+            const seen = new Set();
+            const counties = [];
+            const meanField = `MeanCO_${{year}}`;
+            const textField = `MeanText_${{year}}`;
+            for (let i = 0; i < countyData.GEOID.length; i++) {{
+                if (seen.has(countyData.GEOID[i])) continue;
+                seen.add(countyData.GEOID[i]);
+                if (state !== "All states" && countyData.State[i] !== state) continue;
+                if (!Number.isFinite(countyData[meanField][i])) continue;
+                counties.push({{
+                    GEOID: countyData.GEOID[i],
+                    county: countyData.Label[i],
+                    State: countyData.State[i],
+                    MeanCO: countyData[meanField][i],
+                    MeanText: countyData[textField][i],
+                }});
+            }}
+            counties.sort((a, b) => b.MeanCO - a.MeanCO);
+            const visible = counties.slice(0, 10);
+            if (selectedGeoid !== null && !visible.some((row) => row.GEOID === selectedGeoid)) {{
+                const selected = counties.find((row) => row.GEOID === selectedGeoid);
+                if (selected !== undefined) visible.push(selected);
+            }}
+            county_bar_source.data = {{
+                GEOID: visible.map((row) => row.GEOID),
+                county: visible.map((row) => row.county),
+                State: visible.map((row) => row.State),
+                MeanCO: visible.map((row) => row.MeanCO),
+                MeanText: visible.map((row) => row.MeanText),
+                bar_color: visible.map((row) => row.GEOID === selectedGeoid ? "#f28e2b" : "#4c78a8"),
+            }};
+            county_plot.x_range.factors = visible.map((row) => row.county);
+            const maximum = visible.length ? Math.max(...visible.map((row) => row.MeanCO)) : 0;
+            county_plot.y_range.start = 0;
+            county_plot.y_range.end = Math.max(maximum * 1.1, 0.01);
+            county_plot.title.text = `Highest county mean readings - ${{state}} (${{year}})`;
+            county_summary_text.text = selectedGeoid === null
+                ? `<p>Top 10 county means in ${{state}} for ${{year}}, using the same values shown on the map.</p>`
+                : `<p>Top county means in ${{state}} for ${{year}}. The selected county is highlighted.</p>`;
+
+            if (selectedIndex === undefined) {{
+                county_card.text = state === "All states"
+                    ? "<h2>County details</h2><p>Hover over a county or select one to see its readings.</p>"
+                    : `<h2>${{state}}</h2><p>Select or search for a county to see its readings.</p>`;
+            }} else {{
+                const county = source.data;
+                county_card.text = `
+                    <h2>${{county.County[selectedIndex]}}, ${{county.State[selectedIndex]}}</h2>
+                    <p><strong>Status:</strong> ${{county.Status[selectedIndex]}}</p>
+                    <p><strong>Annual mean:</strong> ${{county.MeanText[selectedIndex]}}</p>
+                    <p><strong>Annual maximum:</strong> ${{county.MaxText[selectedIndex]}}</p>
+                    <p><strong>Daily records:</strong> ${{Number(county.DailyRecords[selectedIndex]).toLocaleString()}}</p>`;
+            }}
+        """,
+    )
+    source.selected.js_on_change("indices", chart_update)
+
+    map_update = CustomJS(
+        args={
+            "all_source": all_source,
+            "source": source,
+            "state_select": state_select,
+            "year_slider": year_slider,
+            "year_display": year_display,
+            "county_search": county_search,
+            "county_card": county_card,
+            "plot": plot,
+            "mapper": mapper,
+            "color_bar": color_bar,
+            "full_bounds": full_bounds,
+            "outline_source": outline_source,
+            "state_outlines": state_outlines,
+            "zoom_state": zoom_state,
+        },
+        code="""
+                const stateChanged = cb_obj === state_select;
+                const year = Math.round(year_slider.value);
+                const previousSelection = source.selected.indices[0];
+                const selectedGeoid = !stateChanged && previousSelection !== undefined
+                    ? source.data.GEOID[previousSelection]
+                    : null;
+                const token = zoom_state.data.token[0] + 1;
+                zoom_state.data = {token: [token]};
+                const data = all_source.data;
+                const state = state_select.value;
+                const meanField = `MeanCO_${year}`;
+                const maxField = `MaxCO_${year}`;
+                const recordsField = `DailyRecords_${year}`;
+                const meanTextField = `MeanText_${year}`;
+                const maxTextField = `MaxText_${year}`;
+                const statusField = `Status_${year}`;
+                const indices = [];
+                for (let i = 0; i < data.State.length; i++) {
+                    if (state === "All states" || data.State[i] === state) indices.push(i);
+                }
+
+                const subset = {};
+                for (const key of Object.keys(data)) {
+                    subset[key] = indices.map((i) => data[key][i]);
+                }
+                subset.MeanCO = indices.map((i) => data[meanField][i]);
+                subset.MaxCO = indices.map((i) => data[maxField][i]);
+                subset.DailyRecords = indices.map((i) => data[recordsField][i]);
+                subset.MeanText = indices.map((i) => data[meanTextField][i]);
+                subset.MaxText = indices.map((i) => data[maxTextField][i]);
+                subset.Status = indices.map((i) => data[statusField][i]);
+                source.data = subset;
+                const selectionIndex = selectedGeoid === null
+                    ? -1
+                    : subset.GEOID.indexOf(selectedGeoid);
+                source.selected.indices = selectionIndex < 0 ? [] : [selectionIndex];
+                year_display.text = `<strong>${year}</strong>`;
+                plot.title.text = `Daily carbon monoxide by county (${year})`;
+                color_bar.title = `Annual mean (${year}, ppm)`;
+
+                const allMeans = data[meanField].filter(Number.isFinite);
+                if (allMeans.length > 0) {
+                    const low = Math.min(...allMeans);
+                    const high = Math.max(...allMeans);
+                    mapper.low = low;
+                    mapper.high = high > low ? high : low + 1e-9;
+                }
+
+                if (stateChanged) {
+                    county_search.value = "";
+                    county_search.value_input = "";
+                    county_search.completions = [...new Set(subset.Label)];
+                }
+                let targetBounds;
+
+                if (stateChanged && state === "All states") {
+                    outline_source.data = {xs: [], ys: []};
+                    targetBounds = full_bounds;
+                } else if (stateChanged) {
+                    const paddingX = Math.max((Math.max(...subset.max_x) - Math.min(...subset.min_x)) * 0.05, 50000);
+                    const paddingY = Math.max((Math.max(...subset.max_y) - Math.min(...subset.min_y)) * 0.05, 50000);
+                    outline_source.data = state_outlines[state];
+                    targetBounds = {
+                        min_x: Math.min(...subset.min_x) - paddingX,
+                        max_x: Math.max(...subset.max_x) + paddingX,
+                        min_y: Math.min(...subset.min_y) - paddingY,
+                        max_y: Math.max(...subset.max_y) + paddingY,
+                    };
+                }
+
+                const animateRange = (range, start, end) => {
+                    const initialStart = range.start;
+                    const initialEnd = range.end;
+                    const started = performance.now();
+                    const duration = 500;
+
+                    const step = (now) => {
+                        if (zoom_state.data.token[0] !== token) return;
+                        const progress = Math.min((now - started) / duration, 1);
+                        const eased = progress < 0.5
+                            ? 4 * progress * progress * progress
+                            : 1 - Math.pow(-2 * progress + 2, 3) / 2;
+                        range.start = initialStart + (start - initialStart) * eased;
+                        range.end = initialEnd + (end - initialEnd) * eased;
+                        if (progress < 1) requestAnimationFrame(step);
+                    };
+
+                    requestAnimationFrame(step);
+                };
+
+                if (stateChanged) {
+                    animateRange(plot.x_range, targetBounds.min_x, targetBounds.max_x);
+                    animateRange(plot.y_range, targetBounds.min_y, targetBounds.max_y);
+                }
+        """,
+    )
+    state_select.js_on_change("value", map_update)
+    year_slider.js_on_change("value", map_update)
+    state_select.js_on_change("value", chart_update)
+    year_slider.js_on_change("value", chart_update)
+
+    controls = column(
+        row(year_slider, year_display, sizing_mode="stretch_width"),
+        row(county_search, state_select, sizing_mode="stretch_width"),
+        sizing_mode="stretch_width",
+    )
+    charts_intro = Div(
+        text="<h2>State trends and county readings</h2><p>Select a state above, or click a county on the map, to update both charts. The state trend uses annual site readings; the county chart uses the same selected-year means as the map.</p>",
+        sizing_mode="stretch_width",
+    )
+    layout = column(
+        controls,
+        row(plot, county_card, sizing_mode="stretch_width"),
+        charts_intro,
+        trend_summary,
+        row(trend_plot, column(county_summary_text, county_plot), sizing_mode="stretch_width"),
+        sizing_mode="stretch_width",
+    )
+    output_file(OUTPUT_FILE, title="CO by County", mode="inline")
+    save(layout)
+
+
+if __name__ == "__main__":
+    build_dashboard()
