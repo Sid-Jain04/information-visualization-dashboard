@@ -13,7 +13,10 @@ from pathlib import Path
 import pandas as pd
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = next(
+    parent for parent in Path(__file__).resolve().parents
+    if (parent / "data" / "clean").is_dir()
+)
 DATA = PROJECT_ROOT / "data" / "clean"
 
 
