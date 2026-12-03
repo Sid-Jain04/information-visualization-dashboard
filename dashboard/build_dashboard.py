@@ -9,6 +9,7 @@ from bokeh.embed import file_html
 from bokeh.layouts import column, row
 from bokeh.models import (
     AutocompleteInput,
+    Button,
     ColorBar,
     ColumnDataSource,
     CustomJS,
@@ -508,6 +509,7 @@ def build_dashboard():
     outline_source = ColumnDataSource(data={"xs": [], "ys": []})
     zoom_state = ColumnDataSource(data={"token": [0]})
     search_target = ColumnDataSource(data={"GEOID": [""]})
+    reset_signal = ColumnDataSource(data={"token": [0]})
     trend_data_source = ColumnDataSource(state_trends)
     trend_source = ColumnDataSource(build_trend_series(state_trends, "All states"))
     trend_summary = Div(
@@ -541,12 +543,21 @@ def build_dashboard():
         bar_color="#d3dde6",
         stylesheets=[WIDGET_CSS],
     )
-    state_options = ["All states"] + sorted(available_states)
+    state_options = [("", "Select a state")] + [
+        (state, state) for state in sorted(available_states)
+    ]
     state_select = Select(
         title="State",
-        value="All states",
+        value="",
         options=state_options,
         width=220,
+        stylesheets=[WIDGET_CSS],
+    )
+    reset_map_button = Button(
+        label="Reset map",
+        width=120,
+        button_type="primary",
+        styles={"transform": "translateY(19px)"},
         stylesheets=[WIDGET_CSS],
     )
     county_search = AutocompleteInput(
@@ -1459,7 +1470,7 @@ def build_dashboard():
         code=f"""
             const populationYears = {json.dumps(population_years)};
             const selectedIndex = source.selected.indices[0];
-            let state = state_select.value;
+            let state = state_select.value || "All states";
             const year = Math.round(year_slider.value);
             let selectedGeoid = null;
             if (selectedIndex !== undefined) {{
@@ -1646,6 +1657,7 @@ def build_dashboard():
             "year_slider": year_slider,
             "county_search": county_search,
             "search_target": search_target,
+            "reset_signal": reset_signal,
             "county_card": county_card,
             "plot": plot,
             "mapper": mapper,
@@ -1656,7 +1668,7 @@ def build_dashboard():
             "zoom_state": zoom_state,
         },
         code="""
-                const stateChanged = cb_obj === state_select;
+                const stateChanged = cb_obj === state_select || cb_obj === reset_signal;
                 const year = Math.round(year_slider.value);
                 const previousSelection = source.selected.indices[0];
                 const requestedGeoid = search_target.data.GEOID[0];
@@ -1668,7 +1680,7 @@ def build_dashboard():
                 const token = zoom_state.data.token[0] + 1;
                 zoom_state.data = {token: [token]};
                 const data = all_source.data;
-                const state = state_select.value;
+                const state = state_select.value || "All states";
                 const meanField = `MeanCO_${year}`;
                 const maxField = `MaxCO_${year}`;
                 const recordsField = `DailyRecords_${year}`;
@@ -1767,6 +1779,24 @@ def build_dashboard():
     # State dropdown: update map + charts immediately.
     state_select.js_on_change("value", map_update)
     state_select.js_on_change("value", chart_update)
+    reset_signal.js_on_change("data", map_update)
+    reset_map_button.js_on_click(
+        CustomJS(
+            args={
+                "state_select": state_select,
+                "reset_signal": reset_signal,
+            },
+            code="""
+                if (state_select.value !== "") {
+                    state_select.value = "";
+                } else {
+                    reset_signal.data = {
+                        token: [reset_signal.data.token[0] + 1],
+                    };
+                }
+            """,
+        )
+    )
 
     # Year slider: heavy rebuild only when drag ends (no lag).
     year_slider.js_on_change("value_throttled", map_update)
@@ -1794,7 +1824,13 @@ def build_dashboard():
 
     controls = column(
         row(year_slider, sizing_mode="stretch_width"),
-        row(county_search, state_select, sizing_mode="stretch_width"),
+        row(
+            county_search,
+            state_select,
+            reset_map_button,
+            sizing_mode="stretch_width",
+            align="end",
+        ),
         sizing_mode="stretch_width",
     )
     charts_intro = Div(
