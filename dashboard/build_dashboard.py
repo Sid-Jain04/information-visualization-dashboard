@@ -20,6 +20,8 @@ from bokeh.models import (
     Select,
     Slider,
     Span,
+    TabPanel,
+    Tabs,
     TapTool,
     WMTSTileSource,
 )
@@ -278,6 +280,80 @@ def load_monthly_weather(counties, data_years):
     return weather[["GEOID", "year", "month", "avg_temp", "precip"]]
 
 
+def build_comparison_data(counties, monthly_co, monthly_weather, population_years, data_years):
+    unique_counties = counties.drop_duplicates("GEOID")
+    comparison_years = sorted(
+        set(data_years) | {int(year) for year in population_years}
+    )
+    annual_rows = []
+    for county in unique_counties.to_dict("records"):
+        for year in comparison_years:
+            annual_rows.append(
+                {
+                    "Level": "County",
+                    "Place": county["GEOID"],
+                    "State": county["State"],
+                    "year": year,
+                    "CO": county.get(f"MeanCO_{year}", np.nan),
+                    "population": county.get(f"Population_{year}", np.nan),
+                }
+            )
+
+    for state, state_counties in unique_counties.groupby("State"):
+        for year in comparison_years:
+            co_values = (
+                state_counties[f"MeanCO_{year}"].dropna()
+                if year in data_years
+                else pd.Series(dtype=float)
+            )
+            population_values = (
+                state_counties[f"Population_{year}"].dropna()
+                if str(year) in population_years
+                else pd.Series(dtype=float)
+            )
+            annual_rows.append(
+                {
+                    "Level": "State",
+                    "Place": state,
+                    "State": state,
+                    "year": year,
+                    "CO": co_values.mean() if not co_values.empty else np.nan,
+                    "population": (
+                        population_values.sum() if not population_values.empty else np.nan
+                    ),
+                }
+            )
+
+    county_labels = unique_counties[["GEOID", "State"]].drop_duplicates("GEOID")
+    county_monthly = monthly_co.merge(
+        monthly_weather,
+        on=["GEOID", "year", "month"],
+        how="outer",
+    ).merge(county_labels, on="GEOID", how="left")
+    county_monthly["Level"] = "County"
+    county_monthly["Place"] = county_monthly["GEOID"]
+    state_monthly = (
+        county_monthly.groupby(["State", "year", "month"], as_index=False)[
+            ["CO", "avg_temp", "precip"]
+        ]
+        .mean()
+        .rename(columns={"State": "Place"})
+    )
+    state_monthly["Level"] = "State"
+    comparison_monthly = pd.concat(
+        [
+            county_monthly[
+                ["Level", "Place", "year", "month", "CO", "avg_temp", "precip"]
+            ],
+            state_monthly[
+                ["Level", "Place", "year", "month", "CO", "avg_temp", "precip"]
+            ],
+        ],
+        ignore_index=True,
+    )
+    return pd.DataFrame(annual_rows), comparison_monthly
+
+
 def load_site_year_data():
     site_years = pd.read_csv(
         SITE_YEAR_FILE,
@@ -377,6 +453,13 @@ def build_dashboard():
     population_years, population_by_geoid = load_population_data()
     counties, monthly_co = load_counties(data_years, population_by_geoid)
     monthly_weather = load_monthly_weather(counties, data_years)
+    comparison_annual, comparison_monthly = build_comparison_data(
+        counties,
+        monthly_co,
+        monthly_weather,
+        population_years,
+        data_years,
+    )
     site_years = load_site_year_data()
     available_states = set(counties["State"])
     state_trends = build_state_trends(site_years, available_states)
@@ -403,6 +486,8 @@ def build_dashboard():
     source = ColumnDataSource(counties.copy())
     monthly_co_source = ColumnDataSource(monthly_co)
     monthly_weather_source = ColumnDataSource(monthly_weather)
+    comparison_annual_source = ColumnDataSource(comparison_annual)
+    comparison_monthly_source = ColumnDataSource(comparison_monthly)
     population_chart_source = ColumnDataSource(
         data={"year": [], "population": [], "population_text": []}
     )
@@ -422,6 +507,7 @@ def build_dashboard():
     ]
     outline_source = ColumnDataSource(data={"xs": [], "ys": []})
     zoom_state = ColumnDataSource(data={"token": [0]})
+    search_target = ColumnDataSource(data={"GEOID": [""]})
     trend_data_source = ColumnDataSource(state_trends)
     trend_source = ColumnDataSource(build_trend_series(state_trends, "All states"))
     trend_summary = Div(
@@ -464,12 +550,164 @@ def build_dashboard():
         stylesheets=[WIDGET_CSS],
     )
     county_search = AutocompleteInput(
-        title="County search",
+        title="County",
         value="",
         completions=counties["Label"].drop_duplicates().tolist(),
+        min_characters=0,
+        case_sensitive=False,
+        search_strategy="includes",
+        max_completions=50,
+        max_height=240,
         width=360,
+        placeholder="Choose or search all counties",
         stylesheets=[WIDGET_CSS],
     )
+    comparison_counties = (
+        counties.drop_duplicates("GEOID")
+        .sort_values("Label")
+        .drop_duplicates("GEOID")
+    )
+    annual_coverage = comparison_annual.groupby(
+        ["Level", "Place"], as_index=False
+    ).agg(
+        co_count=("CO", "count"),
+        population_count=("population", "count"),
+    )
+    monthly_coverage = comparison_monthly.groupby(
+        ["Level", "Place"], as_index=False
+    ).agg(
+        co_count=("CO", "count"),
+        temperature_count=("avg_temp", "count"),
+        precipitation_count=("precip", "count"),
+    )
+    comparison_coverage = annual_coverage.merge(
+        monthly_coverage,
+        on=["Level", "Place"],
+        suffixes=("_annual", "_monthly"),
+    )
+    comparison_coverage = comparison_coverage.loc[
+        comparison_coverage["co_count_annual"].gt(0)
+        & comparison_coverage["population_count"].gt(0)
+        & comparison_coverage["co_count_monthly"].gt(0)
+        & comparison_coverage["temperature_count"].gt(0)
+        & comparison_coverage["precipitation_count"].gt(0)
+    ]
+    covered_counties = set(
+        comparison_coverage.loc[
+            comparison_coverage["Level"] == "County", "Place"
+        ]
+    )
+    covered_states = set(
+        comparison_coverage.loc[
+            comparison_coverage["Level"] == "State", "Place"
+        ]
+    )
+    comparison_county_options = [
+        (row.GEOID, row.Label)
+        for row in comparison_counties[["Label", "GEOID"]].itertuples(index=False)
+        if row.GEOID in covered_counties
+    ]
+    comparison_state_options = [
+        (state, state) for state in sorted(covered_states)
+    ]
+    if not comparison_county_options:
+        raise ValueError("No counties have data for all comparison metrics.")
+    if not comparison_state_options:
+        raise ValueError("No states have data for all comparison metrics.")
+    second_county_index = min(1, len(comparison_county_options) - 1)
+    comparison_level = Select(
+        title="Compare",
+        value="County",
+        options=["County", "State"],
+        width=150,
+        stylesheets=[WIDGET_CSS],
+    )
+    comparison_place_a = Select(
+        title="Place A",
+        value=comparison_county_options[0][0],
+        options=comparison_county_options,
+        width=280,
+        stylesheets=[WIDGET_CSS],
+    )
+    comparison_place_b = Select(
+        title="Place B",
+        value=comparison_county_options[second_county_index][0],
+        options=comparison_county_options,
+        width=280,
+        stylesheets=[WIDGET_CSS],
+    )
+    comparison_year = Select(
+        title="Monthly data year",
+        value=str(DEFAULT_YEAR),
+        options=[str(year) for year in data_years],
+        width=160,
+        stylesheets=[WIDGET_CSS],
+    )
+    initial_comparison_places = [
+        comparison_county_options[0][0],
+        comparison_county_options[second_county_index][0],
+    ]
+    comparison_co_source_a = ColumnDataSource(data={"year": [], "value": []})
+    comparison_co_source_b = ColumnDataSource(data={"year": [], "value": []})
+    comparison_monthly_source_a = ColumnDataSource(
+        data={
+            "month": [],
+            "co": [],
+            "avg_temp": [],
+            "precip": [],
+        }
+    )
+    comparison_monthly_source_b = ColumnDataSource(
+        data={
+            "month": [],
+            "co": [],
+            "avg_temp": [],
+            "precip": [],
+        }
+    )
+
+    def initial_annual_series(place, metric):
+        selected = comparison_annual.loc[
+            (comparison_annual["Level"] == "County")
+            & (comparison_annual["Place"] == place),
+            ["year", metric],
+        ]
+        return {
+            "year": selected["year"].tolist(),
+            "value": selected[metric].tolist(),
+        }
+
+    def initial_monthly_series(place):
+        selected = comparison_monthly.loc[
+            (comparison_monthly["Level"] == "County")
+            & (comparison_monthly["Place"] == place)
+            & (comparison_monthly["year"] == DEFAULT_YEAR)
+        ].set_index("month")
+        return {
+            "month": list(range(1, 13)),
+            "co": [selected["CO"].get(month, np.nan) for month in range(1, 13)],
+            "avg_temp": [
+                selected["avg_temp"].get(month, np.nan) for month in range(1, 13)
+            ],
+            "precip": [
+                selected["precip"].get(month, np.nan) for month in range(1, 13)
+            ],
+        }
+
+    for place, co_source, monthly_source in [
+        (
+            initial_comparison_places[0],
+            comparison_co_source_a,
+            comparison_monthly_source_a,
+        ),
+        (
+            initial_comparison_places[1],
+            comparison_co_source_b,
+            comparison_monthly_source_b,
+        ),
+    ]:
+        co_source.data = initial_annual_series(place, "CO")
+        monthly_source.data = initial_monthly_series(place)
     county_card = Div(
         text="<h2>County details</h2><p>Select or search for a county to see its population, CO, and weather.</p>",
         width=260,
@@ -799,35 +1037,388 @@ def build_dashboard():
         )
     )
 
+    initial_comparison_labels = [
+        comparison_county_options[0][1],
+        comparison_county_options[second_county_index][1],
+    ]
+
+    def initial_population_details(place):
+        population_rows = comparison_annual.loc[
+            (comparison_annual["Level"] == "County")
+            & (comparison_annual["Place"] == place)
+            & comparison_annual["population"].notna()
+        ].sort_values("year")
+        rows_before_selected_year = population_rows.loc[
+            population_rows["year"] <= DEFAULT_YEAR
+        ]
+        selected_row = (
+            rows_before_selected_year.iloc[-1]
+            if not rows_before_selected_year.empty
+            else population_rows.iloc[-1]
+        )
+        return (
+            selected_row["State"],
+            int(selected_row["year"]),
+            float(selected_row["population"]),
+        )
+
+    def initial_population_card(role, label, place):
+        state, population_year, population = initial_population_details(place)
+        return (
+            f"<h3>{role}: {label}</h3>"
+            f"<p><strong>State:</strong> {state}</p>"
+            f"<p><strong>Population:</strong> {population:,.0f} "
+            f"({population_year} estimate)</p>"
+        )
+
+    comparison_population_summary = Div(
+        text=(
+            initial_population_card(
+                "Place A", initial_comparison_labels[0], initial_comparison_places[0]
+            )
+            + "<hr>"
+            + initial_population_card(
+                "Place B", initial_comparison_labels[1], initial_comparison_places[1]
+            )
+        ),
+        width=320,
+        height=300,
+        sizing_mode="stretch_height",
+        styles={
+            **TEXT_STYLE,
+            "background-color": "#f5f8fa",
+            "border-radius": "6px",
+            "padding": "12px",
+        },
+    )
+
+    comparison_co_plot = figure(
+        title=f"Annual CO: {initial_comparison_labels[0]} vs {initial_comparison_labels[1]}",
+        x_range=Range1d(data_years[0] - 0.5, data_years[-1] + 0.5),
+        y_range=Range1d(
+            0,
+            max(float(comparison_annual["CO"].max()) * 1.1, 0.01),
+        ),
+        height=300,
+        sizing_mode="stretch_width",
+        tools="pan,wheel_zoom,reset,save",
+        active_scroll="wheel_zoom",
+        toolbar_location="below",
+    )
+    comparison_co_a = comparison_co_plot.line(
+        x="year",
+        y="value",
+        source=comparison_co_source_a,
+        line_width=2,
+        color="#4c78a8",
+        legend_label="Place A",
+    )
+    comparison_co_b = comparison_co_plot.line(
+        x="year",
+        y="value",
+        source=comparison_co_source_b,
+        line_width=2,
+        color="#f28e2b",
+        legend_label="Place B",
+    )
+    comparison_co_plot.xaxis.axis_label = "Year"
+    comparison_co_plot.yaxis.axis_label = "Annual mean CO (ppm)"
+    comparison_co_plot.legend.location = "top_left"
+    style_plot(comparison_co_plot)
+    comparison_co_plot.add_tools(
+        HoverTool(
+            renderers=[comparison_co_a, comparison_co_b],
+            tooltips=[("Year", "@year"), ("Annual mean CO", "@value{0.000} ppm")],
+        )
+    )
+
+    comparison_month_range = Range1d(0.5, 12.5)
+    comparison_monthly_co_plot = figure(
+        title=f"Monthly CO ({DEFAULT_YEAR})",
+        x_range=comparison_month_range,
+        height=260,
+        sizing_mode="stretch_width",
+        tools="pan,wheel_zoom,reset,save",
+        active_scroll="wheel_zoom",
+        toolbar_location="below",
+    )
+    comparison_monthly_co_a = comparison_monthly_co_plot.line(
+        x="month",
+        y="co",
+        source=comparison_monthly_source_a,
+        line_width=2,
+        color="#4c78a8",
+        legend_label="Place A",
+    )
+    comparison_monthly_co_b = comparison_monthly_co_plot.line(
+        x="month",
+        y="co",
+        source=comparison_monthly_source_b,
+        line_width=2,
+        color="#f28e2b",
+        legend_label="Place B",
+    )
+    comparison_monthly_co_plot.xaxis.axis_label = "Month"
+    comparison_monthly_co_plot.xaxis.ticker = list(month_labels)
+    comparison_monthly_co_plot.xaxis.major_label_overrides = month_labels
+    comparison_monthly_co_plot.yaxis.axis_label = "Mean CO (ppm)"
+    comparison_monthly_co_plot.legend.location = "top_left"
+    style_plot(comparison_monthly_co_plot)
+    comparison_monthly_co_plot.add_tools(
+        HoverTool(
+            renderers=[comparison_monthly_co_a, comparison_monthly_co_b],
+            tooltips=[("Month", "@month"), ("Mean CO", "@co{0.000} ppm")],
+        )
+    )
+
+    comparison_temperature_plot = figure(
+        title=f"Monthly average temperature ({DEFAULT_YEAR})",
+        x_range=comparison_month_range,
+        height=260,
+        sizing_mode="stretch_width",
+        tools="pan,wheel_zoom,reset,save",
+        active_scroll="wheel_zoom",
+        toolbar_location="below",
+    )
+    comparison_temperature_a = comparison_temperature_plot.line(
+        x="month",
+        y="avg_temp",
+        source=comparison_monthly_source_a,
+        line_width=2,
+        color="#4c78a8",
+        legend_label="Place A",
+    )
+    comparison_temperature_b = comparison_temperature_plot.line(
+        x="month",
+        y="avg_temp",
+        source=comparison_monthly_source_b,
+        line_width=2,
+        color="#f28e2b",
+        legend_label="Place B",
+    )
+    comparison_temperature_plot.xaxis.axis_label = "Month"
+    comparison_temperature_plot.xaxis.ticker = list(month_labels)
+    comparison_temperature_plot.xaxis.major_label_overrides = month_labels
+    comparison_temperature_plot.yaxis.axis_label = "Average temperature (°F)"
+    comparison_temperature_plot.legend.location = "top_left"
+    style_plot(comparison_temperature_plot)
+    comparison_temperature_plot.add_tools(
+        HoverTool(
+            renderers=[comparison_temperature_a, comparison_temperature_b],
+            tooltips=[
+                ("Month", "@month"),
+                ("Average temperature", "@avg_temp{0.0} °F"),
+            ],
+        )
+    )
+
+    comparison_precipitation_plot = figure(
+        title=f"Monthly precipitation ({DEFAULT_YEAR})",
+        x_range=comparison_month_range,
+        height=260,
+        sizing_mode="stretch_width",
+        tools="pan,wheel_zoom,reset,save",
+        active_scroll="wheel_zoom",
+        toolbar_location="below",
+    )
+    comparison_precipitation_a = comparison_precipitation_plot.line(
+        x="month",
+        y="precip",
+        source=comparison_monthly_source_a,
+        line_width=2,
+        color="#4c78a8",
+        legend_label="Place A",
+    )
+    comparison_precipitation_b = comparison_precipitation_plot.line(
+        x="month",
+        y="precip",
+        source=comparison_monthly_source_b,
+        line_width=2,
+        color="#f28e2b",
+        legend_label="Place B",
+    )
+    comparison_precipitation_plot.xaxis.axis_label = "Month"
+    comparison_precipitation_plot.xaxis.ticker = list(month_labels)
+    comparison_precipitation_plot.xaxis.major_label_overrides = month_labels
+    comparison_precipitation_plot.yaxis.axis_label = "Precipitation (in)"
+    comparison_precipitation_plot.legend.location = "top_left"
+    style_plot(comparison_precipitation_plot)
+    comparison_precipitation_plot.add_tools(
+        HoverTool(
+            renderers=[comparison_precipitation_a, comparison_precipitation_b],
+            tooltips=[("Month", "@month"), ("Precipitation", "@precip{0.00} in")],
+        )
+    )
+
+    comparison_update = CustomJS(
+        args={
+            "comparison_level": comparison_level,
+            "comparison_place_a": comparison_place_a,
+            "comparison_place_b": comparison_place_b,
+            "comparison_year": comparison_year,
+            "comparison_annual_source": comparison_annual_source,
+            "comparison_monthly_source": comparison_monthly_source,
+            "comparison_co_source_a": comparison_co_source_a,
+            "comparison_co_source_b": comparison_co_source_b,
+            "comparison_monthly_source_a": comparison_monthly_source_a,
+            "comparison_monthly_source_b": comparison_monthly_source_b,
+            "comparison_co_plot": comparison_co_plot,
+            "comparison_population_summary": comparison_population_summary,
+            "comparison_monthly_co_plot": comparison_monthly_co_plot,
+            "comparison_temperature_plot": comparison_temperature_plot,
+            "comparison_precipitation_plot": comparison_precipitation_plot,
+        },
+        code=f"""
+            const countyOptions = {json.dumps(comparison_county_options)};
+            const stateOptions = {json.dumps(comparison_state_options)};
+            if (cb_obj === comparison_level) {{
+                const options = comparison_level.value === "County"
+                    ? countyOptions
+                    : stateOptions;
+                comparison_place_a.options = options;
+                comparison_place_b.options = options;
+                comparison_place_a.value = options[0][0];
+                comparison_place_b.value = options[Math.min(1, options.length - 1)][0];
+            }}
+
+            const level = comparison_level.value;
+            const placeA = comparison_place_a.value;
+            const placeB = comparison_place_b.value;
+            const year = Number(comparison_year.value);
+            const annual = comparison_annual_source.data;
+            const labels = new Map(
+                (level === "County" ? countyOptions : stateOptions)
+                    .map(([value, label]) => [value, label])
+            );
+            const annualSeries = (place, metric) => {{
+                const series = {{year: [], value: []}};
+                for (let i = 0; i < annual.year.length; i++) {{
+                    if (annual.Level[i] !== level || annual.Place[i] !== place) continue;
+                    series.year.push(annual.year[i]);
+                    series.value.push(annual[metric][i]);
+                }}
+                return series;
+            }};
+            comparison_co_source_a.data = annualSeries(placeA, "CO");
+            comparison_co_source_b.data = annualSeries(placeB, "CO");
+
+            const monthlyData = comparison_monthly_source.data;
+            const monthlySeries = (place) => {{
+                const series = {{
+                    month: Array.from({{length: 12}}, (_, i) => i + 1),
+                    co: Array(12).fill(NaN),
+                    avg_temp: Array(12).fill(NaN),
+                    precip: Array(12).fill(NaN),
+                }};
+                for (let i = 0; i < monthlyData.month.length; i++) {{
+                    if (monthlyData.Level[i] !== level
+                        || monthlyData.Place[i] !== place
+                        || Number(monthlyData.year[i]) !== year) continue;
+                    const month = Number(monthlyData.month[i]) - 1;
+                    series.co[month] = monthlyData.CO[i];
+                    series.avg_temp[month] = monthlyData.avg_temp[i];
+                    series.precip[month] = monthlyData.precip[i];
+                }}
+                return series;
+            }};
+            comparison_monthly_source_a.data = monthlySeries(placeA);
+            comparison_monthly_source_b.data = monthlySeries(placeB);
+
+            const labelA = labels.get(placeA);
+            const labelB = labels.get(placeB);
+            const populationDetails = (place) => {{
+                let state = "";
+                let selected = null;
+                let latest = null;
+                for (let i = 0; i < annual.year.length; i++) {{
+                    if (annual.Level[i] !== level || annual.Place[i] !== place) continue;
+                    state = annual.State[i];
+                    const population = annual.population[i];
+                    if (!Number.isFinite(population)) continue;
+                    const candidate = {{
+                        year: Number(annual.year[i]),
+                        population: population,
+                    }};
+                    if (latest === null || candidate.year > latest.year) latest = candidate;
+                    if (candidate.year <= year
+                        && (selected === null || candidate.year > selected.year)) {{
+                        selected = candidate;
+                    }}
+                }}
+                return {{state: state, population: selected === null ? latest : selected}};
+            }};
+            const populationCard = (role, label, place) => {{
+                const details = populationDetails(place);
+                const estimate = details.population === null
+                    ? "No estimate available"
+                    : `${{Math.round(details.population.population).toLocaleString()}} `
+                        + `(${{details.population.year}} estimate)`;
+                return `<h3>${{role}}: ${{label}}</h3>
+                    <p><strong>State:</strong> ${{details.state}}</p>
+                    <p><strong>Population:</strong> ${{estimate}}</p>`;
+            }};
+            comparison_population_summary.text =
+                populationCard("Place A", labelA, placeA)
+                + "<hr>"
+                + populationCard("Place B", labelB, placeB);
+            comparison_co_plot.title.text = `Annual CO: ${{labelA}} vs ${{labelB}}`;
+            comparison_monthly_co_plot.title.text =
+                `Monthly CO (${{year}}): ${{labelA}} vs ${{labelB}}`;
+            comparison_temperature_plot.title.text =
+                `Monthly average temperature (${{year}}): ${{labelA}} vs ${{labelB}}`;
+            comparison_precipitation_plot.title.text =
+                `Monthly precipitation (${{year}}): ${{labelA}} vs ${{labelB}}`;
+        """,
+    )
+    for widget in [
+        comparison_level,
+        comparison_place_a,
+        comparison_place_b,
+        comparison_year,
+    ]:
+        widget.js_on_change("value", comparison_update)
+
     # County search: listen to both "value" (picked completion / Enter)
     # and "value_input" (typing). Same callback for both.
     search_js = CustomJS(
         args={
             "source": source,
+            "all_source": all_source,
             "county_card": county_card,
             "plot": plot,
             "zoom_state": zoom_state,
             "county_search": county_search,
+            "state_select": state_select,
+            "search_target": search_target,
         },
         code="""
-            const labels = source.data.Label;
-            let index = labels.indexOf(county_search.value);
-            if (index < 0) index = labels.indexOf(county_search.value_input);
+            const data = all_source.data;
+            const countyIndex = data.Label.indexOf(county_search.value);
+            if (countyIndex < 0) return;
+            const geoid = data.GEOID[countyIndex];
+            const state = data.State[countyIndex];
+            search_target.data = {GEOID: [geoid]};
+            if (state_select.value !== state) {
+                state_select.value = state;
+                return;
+            }
+
+            const index = source.data.GEOID.indexOf(geoid);
             if (index < 0) return;
 
+            search_target.data = {GEOID: [""]};
             zoom_state.data = {token: [zoom_state.data.token[0] + 1]};
             source.selected.indices = [index];
-            const data = source.data;
-            const paddingX = Math.max((data.max_x[index] - data.min_x[index]) * 0.1, 30000);
-            const paddingY = Math.max((data.max_y[index] - data.min_y[index]) * 0.1, 30000);
-            plot.x_range.start = data.min_x[index] - paddingX;
-            plot.x_range.end = data.max_x[index] + paddingX;
-            plot.y_range.start = data.min_y[index] - paddingY;
-            plot.y_range.end = data.max_y[index] + paddingY;
+            const visibleData = source.data;
+            const paddingX = Math.max((visibleData.max_x[index] - visibleData.min_x[index]) * 0.1, 30000);
+            const paddingY = Math.max((visibleData.max_y[index] - visibleData.min_y[index]) * 0.1, 30000);
+            plot.x_range.start = visibleData.min_x[index] - paddingX;
+            plot.x_range.end = visibleData.max_x[index] + paddingX;
+            plot.y_range.start = visibleData.min_y[index] - paddingY;
+            plot.y_range.end = visibleData.max_y[index] + paddingY;
         """,
     )
     county_search.js_on_change("value", search_js)
-    county_search.js_on_change("value_input", search_js)
 
     chart_update = CustomJS(
         args={
@@ -1043,6 +1634,7 @@ def build_dashboard():
             "state_select": state_select,
             "year_slider": year_slider,
             "county_search": county_search,
+            "search_target": search_target,
             "county_card": county_card,
             "plot": plot,
             "mapper": mapper,
@@ -1056,9 +1648,12 @@ def build_dashboard():
                 const stateChanged = cb_obj === state_select;
                 const year = Math.round(year_slider.value);
                 const previousSelection = source.selected.indices[0];
-                const selectedGeoid = !stateChanged && previousSelection !== undefined
-                    ? source.data.GEOID[previousSelection]
-                    : null;
+                const requestedGeoid = search_target.data.GEOID[0];
+                const selectedGeoid = stateChanged && requestedGeoid !== ""
+                    ? requestedGeoid
+                    : !stateChanged && previousSelection !== undefined
+                        ? source.data.GEOID[previousSelection]
+                        : null;
                 const token = zoom_state.data.token[0] + 1;
                 zoom_state.data = {token: [token]};
                 const data = all_source.data;
@@ -1108,10 +1703,12 @@ def build_dashboard():
                 }
 
                 if (stateChanged) {
-                    county_search.value = "";
-                    county_search.value_input = "";
-                    county_search.completions = [...new Set(subset.Label)];
+                    if (requestedGeoid === "") {
+                        county_search.value = "";
+                        county_search.value_input = "";
+                    }
                 }
+                if (requestedGeoid !== "") search_target.data = {GEOID: [""]};
                 let targetBounds;
 
                 if (stateChanged && state === "All states") {
@@ -1199,7 +1796,7 @@ def build_dashboard():
         sizing_mode="stretch_width",
         styles=TEXT_STYLE,
     )
-    layout = column(
+    main_layout = column(
         controls,
         map_note,
         row(plot, county_card, sizing_mode="stretch_width"),
@@ -1214,6 +1811,34 @@ def build_dashboard():
             precipitation_plot,
             sizing_mode="stretch_width",
         ),
+        sizing_mode="stretch_width",
+    )
+    comparison_layout = column(
+        row(
+            comparison_level,
+            comparison_place_a,
+            comparison_place_b,
+            comparison_year,
+            sizing_mode="stretch_width",
+        ),
+        row(
+            comparison_co_plot,
+            comparison_population_summary,
+            sizing_mode="stretch_width",
+        ),
+        row(
+            comparison_monthly_co_plot,
+            comparison_temperature_plot,
+            sizing_mode="stretch_width",
+        ),
+        comparison_precipitation_plot,
+        sizing_mode="stretch_width",
+    )
+    layout = Tabs(
+        tabs=[
+            TabPanel(title="Dashboard", child=main_layout),
+            TabPanel(title="Compare places", child=comparison_layout),
+        ],
         sizing_mode="stretch_width",
     )
 
