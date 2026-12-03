@@ -452,6 +452,7 @@ def build_dashboard():
         value=DEFAULT_YEAR,
         step=1,
         width=320,
+        bar_color="#2b6cb0",
         stylesheets=[WIDGET_CSS],
     )
     year_display = Div(
@@ -681,6 +682,14 @@ def build_dashboard():
             tooltips=[("Year", "@year"), ("Population", "@population_text")],
         )
     )
+    population_year_marker = Span(
+        location=DEFAULT_YEAR,
+        dimension="height",
+        line_color="#f28e2b",
+        line_dash="dashed",
+        line_width=2,
+    )
+    population_plot.add_layout(population_year_marker)
 
     month_range = Range1d(0.5, 12.5)
     month_labels = {
@@ -835,6 +844,7 @@ def build_dashboard():
             "trend_source": trend_source,
             "trend_plot": trend_plot,
             "year_marker": year_marker,
+            "population_year_marker": population_year_marker,
             "trend_summary": trend_summary,
             "county_bar_source": county_bar_source,
             "county_plot": county_plot,
@@ -883,6 +893,9 @@ def build_dashboard():
             trend_plot.y_range.end = Math.max(trendMaximum * 1.1, 0.01);
             year_marker.location = year;
             year_marker.visible = year >= {FIRST_TREND_YEAR} && year <= {LAST_TREND_YEAR};
+            population_year_marker.location = year;
+            population_year_marker.visible = year >= {min(int(year) for year in population_years)}
+                && year <= {max(int(year) for year in population_years)};
             trend_plot.title.text = `CO trend - ${{state}}`;
             trend_summary.text = `<p>Day-weighted average across monitoring site-years with at least 75% annual completeness. Showing ${{state}} from {FIRST_TREND_YEAR} to {LAST_TREND_YEAR}; dashed line marks the selected map year when available.</p>`;
 
@@ -1162,8 +1175,21 @@ def build_dashboard():
     year_slider.js_on_change(
         "value",
         CustomJS(
-            args={"year_display": year_display, "year_slider": year_slider},
-            code="year_display.text = `<strong>${Math.round(year_slider.value)}</strong>`;",
+            args={
+                "year_display": year_display,
+                "year_slider": year_slider,
+                "year_marker": year_marker,
+                "population_year_marker": population_year_marker,
+            },
+            code=f"""
+                const year = Math.round(year_slider.value);
+                year_display.text = `<strong>${{year}}</strong>`;
+                year_marker.location = year;
+                year_marker.visible = year >= {FIRST_TREND_YEAR} && year <= {LAST_TREND_YEAR};
+                population_year_marker.location = year;
+                population_year_marker.visible = year >= {min(int(year) for year in population_years)}
+                    && year <= {max(int(year) for year in population_years)};
+            """,
         ),
     )
 
@@ -1178,7 +1204,7 @@ def build_dashboard():
         styles=TEXT_STYLE,
     )
     county_context_intro = Div(
-        text="<h2>County population and monthly context</h2><p>Select a county on the map to view its annual population estimates and compare monthly CO with temperature and precipitation for the selected year. The monthly panels share a calendar axis and keep their units separate.</p>",
+        text="<h2>County population and monthly context</h2><p>Select a county on the map to view its annual population estimates and compare monthly CO with temperature and precipitation for the selected year. The dashed line marks the selected year on the population trend.</p>",
         sizing_mode="stretch_width",
         styles=TEXT_STYLE,
     )
