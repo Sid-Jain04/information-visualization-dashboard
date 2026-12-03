@@ -16,8 +16,7 @@ body {
 .site-nav {
   display: flex;
   gap: 1.5rem;
-  max-width: 64rem;
-  margin: 0 auto;
+  margin: 0;
   padding: 1rem 1.5rem;
 }
 

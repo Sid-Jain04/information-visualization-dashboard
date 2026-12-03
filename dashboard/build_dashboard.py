@@ -35,6 +35,7 @@ SITE_YEAR_FILE = ROOT / "data" / "clean" / "epa_site_year_v2.csv"
 CENSUS_FILE = ROOT / "data" / "clean" / "census_2010_2025_clean.csv"
 WEATHER_FILE = ROOT / "data" / "clean" / "weather_county_month_clean.csv"
 COUNTY_SHAPES_FILE = ROOT / "dashboard" / "us_counties.geojson"
+HEADER_FILE = ROOT / "src" / "header.html"
 OUTPUT_FILE = ROOT / "src" / "bokeh_dashboard.html"
 DEFAULT_YEAR = 2025
 FIRST_TREND_YEAR = 2015
@@ -1199,9 +1200,20 @@ def build_dashboard():
         sizing_mode="stretch_width",
     )
 
-    OUTPUT_FILE.write_text(
-        file_html(layout, CDN, "CO by County"), encoding="utf-8"
+    page_html = file_html(layout, CDN, "CO by County")
+    header_html = HEADER_FILE.read_text(encoding="utf-8")
+    header_html = header_html.replace(
+        'href="bokeh_dashboard.html"',
+        'href="bokeh_dashboard.html" aria-current="page"',
+        1,
     )
+    page_html = page_html.replace(
+        "</head>",
+        '    <link rel="stylesheet" href="style.css">\n  </head>',
+        1,
+    )
+    page_html = page_html.replace("<body>", f"<body>\n{header_html}", 1)
+    OUTPUT_FILE.write_text(page_html, encoding="utf-8")
     print(f"Wrote {OUTPUT_FILE}")
 
 
