@@ -446,20 +446,14 @@ def build_dashboard():
         styles=TEXT_STYLE,
     )
     year_slider = Slider(
-        title="Year",
+        title="Select one year",
         start=data_years[0],
         end=data_years[-1],
         value=DEFAULT_YEAR,
         step=1,
         width=320,
-        bar_color="#2b6cb0",
+        bar_color="#d3dde6",
         stylesheets=[WIDGET_CSS],
-    )
-    year_display = Div(
-        text=f"<strong>{DEFAULT_YEAR}</strong>",
-        width=60,
-        height=40,
-        styles={"display": "flex", "align-items": "center", **TEXT_STYLE},
     )
     state_options = ["All states"] + sorted(available_states)
     state_select = Select(
@@ -484,7 +478,8 @@ def build_dashboard():
     )
     map_note = Div(
         text=(
-            "<p>Each county is colored by its average carbon monoxide (CO) for the selected year, in ppm. "
+            "<p>The slider selects one calendar year at a time; data from earlier years is not accumulated. "
+            "Each county is colored by its average carbon monoxide (CO) for that year, in ppm. "
             "<strong>Gray counties have no monitor</strong>: that means no data, not zero CO.</p>"
         ),
         sizing_mode="stretch_width",
@@ -1047,7 +1042,6 @@ def build_dashboard():
             "source": source,
             "state_select": state_select,
             "year_slider": year_slider,
-            "year_display": year_display,
             "county_search": county_search,
             "county_card": county_card,
             "plot": plot,
@@ -1103,7 +1097,6 @@ def build_dashboard():
                     ? -1
                     : subset.GEOID.indexOf(selectedGeoid);
                 source.selected.indices = selectionIndex < 0 ? [] : [selectionIndex];
-                year_display.text = `<strong>${year}</strong>`;
                 plot.title.text = `Average carbon monoxide by county (${year})`;
                 color_bar.title = `Annual mean (${year}, ppm)`;
 
@@ -1176,14 +1169,12 @@ def build_dashboard():
         "value",
         CustomJS(
             args={
-                "year_display": year_display,
                 "year_slider": year_slider,
                 "year_marker": year_marker,
                 "population_year_marker": population_year_marker,
             },
             code=f"""
                 const year = Math.round(year_slider.value);
-                year_display.text = `<strong>${{year}}</strong>`;
                 year_marker.location = year;
                 year_marker.visible = year >= {FIRST_TREND_YEAR} && year <= {LAST_TREND_YEAR};
                 population_year_marker.location = year;
@@ -1194,7 +1185,7 @@ def build_dashboard():
     )
 
     controls = column(
-        row(year_slider, year_display, sizing_mode="stretch_width"),
+        row(year_slider, sizing_mode="stretch_width"),
         row(county_search, state_select, sizing_mode="stretch_width"),
         sizing_mode="stretch_width",
     )
