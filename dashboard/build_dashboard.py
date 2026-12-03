@@ -1073,10 +1073,10 @@ def build_dashboard():
             float(selected_row["population"]),
         )
 
-    def initial_population_card(label, place):
+    def initial_population_card(label, place, color):
         state, population_year, population = initial_population_details(place)
         return (
-            f"<h3>{label}</h3>"
+            f'<h3 style="color:{color}">{label}</h3>'
             f"<p><strong>State:</strong> {state}</p>"
             f"<p><strong>Population:</strong> {population:,.0f} "
             f"({population_year} estimate)</p>"
@@ -1085,11 +1085,11 @@ def build_dashboard():
     comparison_population_summary = Div(
         text=(
             initial_population_card(
-                initial_comparison_labels[0], initial_comparison_places[0]
+                initial_comparison_labels[0], initial_comparison_places[0], "#4c78a8"
             )
             + "<hr>"
             + initial_population_card(
-                initial_comparison_labels[1], initial_comparison_places[1]
+                initial_comparison_labels[1], initial_comparison_places[1], "#f28e2b"
             )
         ),
         width=320,
@@ -1122,7 +1122,6 @@ def build_dashboard():
         source=comparison_co_source_a,
         line_width=2,
         color="#4c78a8",
-        legend_label=initial_comparison_labels[0],
     )
     comparison_co_b = comparison_co_plot.line(
         x="year",
@@ -1130,11 +1129,9 @@ def build_dashboard():
         source=comparison_co_source_b,
         line_width=2,
         color="#f28e2b",
-        legend_label=initial_comparison_labels[1],
     )
     comparison_co_plot.xaxis.axis_label = "Year"
     comparison_co_plot.yaxis.axis_label = "Annual mean CO (ppm)"
-    comparison_co_plot.legend.location = "top_left"
     style_plot(comparison_co_plot)
     comparison_co_plot.add_tools(
         HoverTool(
@@ -1159,7 +1156,6 @@ def build_dashboard():
         source=comparison_monthly_source_a,
         line_width=2,
         color="#4c78a8",
-        legend_label=initial_comparison_labels[0],
     )
     comparison_monthly_co_b = comparison_monthly_co_plot.line(
         x="month",
@@ -1167,13 +1163,11 @@ def build_dashboard():
         source=comparison_monthly_source_b,
         line_width=2,
         color="#f28e2b",
-        legend_label=initial_comparison_labels[1],
     )
     comparison_monthly_co_plot.xaxis.axis_label = "Month"
     comparison_monthly_co_plot.xaxis.ticker = list(month_labels)
     comparison_monthly_co_plot.xaxis.major_label_overrides = month_labels
     comparison_monthly_co_plot.yaxis.axis_label = "Mean CO (ppm)"
-    comparison_monthly_co_plot.legend.location = "top_left"
     style_plot(comparison_monthly_co_plot)
     comparison_monthly_co_plot.add_tools(
         HoverTool(
@@ -1197,7 +1191,6 @@ def build_dashboard():
         source=comparison_monthly_source_a,
         line_width=2,
         color="#4c78a8",
-        legend_label=initial_comparison_labels[0],
     )
     comparison_temperature_b = comparison_temperature_plot.line(
         x="month",
@@ -1205,13 +1198,11 @@ def build_dashboard():
         source=comparison_monthly_source_b,
         line_width=2,
         color="#f28e2b",
-        legend_label=initial_comparison_labels[1],
     )
     comparison_temperature_plot.xaxis.axis_label = "Month"
     comparison_temperature_plot.xaxis.ticker = list(month_labels)
     comparison_temperature_plot.xaxis.major_label_overrides = month_labels
     comparison_temperature_plot.yaxis.axis_label = "Average temperature (°F)"
-    comparison_temperature_plot.legend.location = "top_left"
     style_plot(comparison_temperature_plot)
     comparison_temperature_plot.add_tools(
         HoverTool(
@@ -1238,7 +1229,6 @@ def build_dashboard():
         source=comparison_monthly_source_a,
         line_width=2,
         color="#4c78a8",
-        legend_label=initial_comparison_labels[0],
     )
     comparison_precipitation_b = comparison_precipitation_plot.line(
         x="month",
@@ -1246,13 +1236,11 @@ def build_dashboard():
         source=comparison_monthly_source_b,
         line_width=2,
         color="#f28e2b",
-        legend_label=initial_comparison_labels[1],
     )
     comparison_precipitation_plot.xaxis.axis_label = "Month"
     comparison_precipitation_plot.xaxis.ticker = list(month_labels)
     comparison_precipitation_plot.xaxis.major_label_overrides = month_labels
     comparison_precipitation_plot.yaxis.axis_label = "Precipitation (in)"
-    comparison_precipitation_plot.legend.location = "top_left"
     style_plot(comparison_precipitation_plot)
     comparison_precipitation_plot.add_tools(
         HoverTool(
@@ -1360,29 +1348,20 @@ def build_dashboard():
                 }}
                 return {{state: state, population: selected === null ? latest : selected}};
             }};
-            const populationCard = (label, place) => {{
+            const populationCard = (label, place, color) => {{
                 const details = populationDetails(place);
                 const estimate = details.population === null
                     ? "No estimate available"
                     : `${{Math.round(details.population.population).toLocaleString()}} `
                         + `(${{details.population.year}} estimate)`;
-                return `<h3>${{label}}</h3>
+                return `<h3 style="color:${{color}}">${{label}}</h3>
                     <p><strong>State:</strong> ${{details.state}}</p>
                     <p><strong>Population:</strong> ${{estimate}}</p>`;
             }};
             comparison_population_summary.text =
-                populationCard(labelA, placeA)
+                populationCard(labelA, placeA, "#4c78a8")
                 + "<hr>"
-                + populationCard(labelB, placeB);
-            const updateLegendLabels = (plot) => {{
-                const legend = plot.legend[0];
-                legend.items[0].label = {{value: labelA}};
-                legend.items[1].label = {{value: labelB}};
-            }};
-            updateLegendLabels(comparison_co_plot);
-            updateLegendLabels(comparison_monthly_co_plot);
-            updateLegendLabels(comparison_temperature_plot);
-            updateLegendLabels(comparison_precipitation_plot);
+                + populationCard(labelB, placeB, "#f28e2b");
             comparison_co_plot.title.text = `Annual CO: ${{labelA}} vs ${{labelB}}`;
             comparison_monthly_co_plot.title.text =
                 `Monthly CO (${{year}}): ${{labelA}} vs ${{labelB}}`;
