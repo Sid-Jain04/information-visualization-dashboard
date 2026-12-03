@@ -512,11 +512,6 @@ def build_dashboard():
     reset_signal = ColumnDataSource(data={"token": [0]})
     trend_data_source = ColumnDataSource(state_trends)
     trend_source = ColumnDataSource(build_trend_series(state_trends, "All states"))
-    trend_summary = Div(
-        text="<p>Day-weighted average across monitoring site-years with at least 75% annual completeness; the dashed line marks the selected year when available.</p>",
-        sizing_mode="stretch_width",
-        styles=TEXT_STYLE,
-    )
     initial_counties = county_summary.dropna(subset=["MeanCO"]).nlargest(10, "MeanCO")
     county_bar_source = ColumnDataSource(
         data={
@@ -728,8 +723,7 @@ def build_dashboard():
     map_note = Div(
         text=(
             "<p>The slider selects one calendar year at a time; data from earlier years is not accumulated. "
-            "Each county is colored by its average carbon monoxide (CO) for that year, in ppm. "
-            "<strong>Gray counties have no monitor</strong>: that means no data, not zero CO.</p>"
+            "</p>"
         ),
         sizing_mode="stretch_width",
         styles={**TEXT_STYLE, "color": MUTED_COLOR},
@@ -1432,7 +1426,6 @@ def build_dashboard():
             "trend_plot": trend_plot,
             "year_marker": year_marker,
             "population_year_marker": population_year_marker,
-            "trend_summary": trend_summary,
             "county_bar_source": county_bar_source,
             "county_plot": county_plot,
             "county_summary_text": county_summary_text,
@@ -1484,7 +1477,6 @@ def build_dashboard():
             population_year_marker.visible = year >= {min(int(year) for year in population_years)}
                 && year <= {max(int(year) for year in population_years)};
             trend_plot.title.text = `CO trend - ${{state}}`;
-            trend_summary.text = `<p>Day-weighted average across monitoring site-years with at least 75% annual completeness. Showing ${{state}} from {FIRST_TREND_YEAR} to {LAST_TREND_YEAR}; dashed line marks the selected map year when available.</p>`;
 
             const countyData = all_source.data;
             const seen = new Set();
@@ -1827,7 +1819,6 @@ def build_dashboard():
         map_note,
         row(plot, county_card, sizing_mode="stretch_width"),
         charts_intro,
-        trend_summary,
         row(trend_plot, column(county_summary_text, county_plot), sizing_mode="stretch_width"),
         county_context_intro,
         population_plot,
